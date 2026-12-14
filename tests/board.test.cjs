@@ -304,3 +304,110 @@ test('direct testing needs no MR; production review uses the same task and fresh
   assert.equal(data.tasks[0].stage,'review');
   assert.deepEqual(data.tasks[0].repos,[{...repo,target:'master',mr:'open',url:'https://example.invalid/team/front/pull/42'}]);
 });
+
+test('first entry keeps results; changing a new or saved target clears only its own results',async t=>{
+  const p=await open(t);
+  await p.click('#new');
+  await p.fill('[name=id]',ticket.id);
+  await p.fill('[name=title]',ticket.title);
+  await p.click('#addRepo');
+  await p.fill('[name=name]','rooms');
+  await p.fill('[name=branch]','fix/TEST-1');
+  const branch='[name=target]', link='https://example.invalid/rooms/pull/1';
+  const results=async()=>{
+    await p.selectOption('[name=ci]','pass');
+    await p.selectOption('[name=mr]','merged');
+    await p.fill('[name=url]',link);
+  };
+  async function check(commit,ci,mr,url) {
+    for (const [name,value] of Object.entries({branch:'fix/TEST-1',commit,ci,mr,url})) {
+      assert.equal(await p.inputValue('[name='+name+']'),value,name);
+    }
+  }
+  await results();
+  await p.locator(branch).pressSequentially('stg');
+  await p.locator('[name=commit]').pressSequentially('abcd123');
+  await p.fill(branch,'stg ');
+  await check('abcd123','pass','merged',link);
+  await p.fill(branch,'master');
+  await check('','unknown','unknown','');
+  await p.fill('[name=commit]','1111111');
+  await results();
+  await p.fill('[name=commit]','2222222');
+  await check('2222222','unknown','merged',link);
+  await results();
+  await p.click('[type=submit]');
+  await p.click('.card');
+  await p.click('#edit');
+  await p.fill(branch,'master');
+  await check('2222222','pass','merged',link);
+  await p.fill(branch,'stg');
+  await check('','unknown','unknown','');
+});
+
+test('save keeps filters and offers the changed task when it no longer matches',async t=>{
+  const p=await open(t,320);
+  const repos=[{name:'rooms'}];
+  await importData(p,snapshot([{...ticket,repos,blocked:'等确认'}, {...ticket,id:'TEST-2',repos}]));
+  await p.tap('#confirm');
+  await p.selectOption('#mode','local');
+  await p.selectOption('#repo','rooms');
+  await p.selectOption('#mobileStage','doing');
+  await p.selectOption('#order','oldest');
+  await p.fill('#q','测试');
+  await p.tap('#attention');
+  async function filters() {
+    for(const [key,value] of Object.entries({mode:'local',repo:'rooms',mobileStage:'doing',order:'oldest',q:'测试'})) {
+      assert.equal(await p.inputValue('#'+key),value);
+    }
+    assert.equal(await p.getAttribute('#attention','aria-pressed'),'true');
+  }
+  await p.tap('.card'); await p.tap('#edit');
+  await p.fill('[name=next]','请确认');
+  await p.tap('[type=submit]');
+  await filters();
+  assert.equal(await count(p),1);
+  assert.equal(await p.isVisible('#outsideFilter'),false);
+  await p.tap('.card'); await p.tap('#edit');
+  await p.fill('[name=blocked]','');
+  await p.tap('[type=submit]');
+  await filters();
+  assert.equal(await count(p),0);
+  assert.match(await p.innerText('#outsideFilter'),/已保存.*查看任务/s);
+  await p.tap('#outsideFilter button');
+  assert.equal(await p.innerText('#heading'),ticket.id);
+  assert.match(await p.innerText('#dialog'),/请确认/);
+  await p.tap('#close');
+  await p.tap('#reset');
+  assert.equal(await p.isVisible('#outsideFilter'),false);
+  assert.equal(await count(p),2);
+});
+
+test('loopback watcher starts and serves the board and snapshot without reverse DNS',async t=>{
+  const tmp=await fs.mkdtemp(path.join(os.tmpdir(),'task-flow-'));
+  t.after(()=>fs.rm(tmp,{recursive:true,force:true}));
+  const data=path.join(tmp,'board.json');
+  const expected=snapshot([ticket]);
+  await fs.writeFile(data,JSON.stringify(expected));
+  const noDNS=`
+import runpy, socket, sys
+def unavailable(*args, **kwargs):
+    raise AssertionError("loopback startup must not resolve hostnames")
+socket.getfqdn = unavailable
+sys.argv.pop(0)
+runpy.run_path(sys.argv[0], run_name="__main__")
+`;
+  const server=spawn(process.env.PYTHON||'python3',['-B','-c',noDNS,path.join(root,'watch.py'),data],
+                     {stdio:['ignore','pipe','inherit']});
+  t.after(()=>server.kill());
+  const signal=AbortSignal.timeout(7000);
+  const [first]=await once(server.stdout,'data',{signal});
+  const url=String(first).trim();
+  assert.match(url,/^http:\/\/127\.0\.0\.1:[1-9]\d*\/$/);
+  const page=await fetch(url,{signal});
+  assert.equal(page.status,200);
+  assert.match(await page.text(),/data-watch="true"/);
+  const res=await fetch(url+'snapshot',{headers:{'X-Task-Flow':'1'},signal});
+  assert.equal(res.status,200);
+  assert.deepEqual(await res.json(),expected);
+});

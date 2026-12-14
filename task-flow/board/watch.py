@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 import json
+import socketserver
 import stat
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -26,6 +27,14 @@ def snapshot(path):
         raise ValueError("Expected a Task Flow v1 snapshot")
     # Full schema validation happens in the UI, before replacing the last good view.
     return blob
+
+
+class LoopbackHTTPServer(ThreadingHTTPServer):
+    def server_bind(self):
+        # The URL uses a numeric loopback address. HTTPServer's reverse DNS
+        # lookup can block startup on machines with a slow or offline resolver.
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
 
 
 def serve(path, port):
@@ -70,7 +79,7 @@ def serve(path, port):
                 return self.reply(304, tag=tag)
             return self.reply(200, data, "application/json", tag)
 
-    return ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    return LoopbackHTTPServer(("127.0.0.1", port), Handler)
 
 
 if __name__ == "__main__":

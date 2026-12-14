@@ -3,7 +3,7 @@ name: task-flow
 description: "在 Git 项目中开始或继续需求、处理预览反馈、区分新旧任务、管理本地任务和云效工单、更新看板、提测、提交审核（MR/PR）或合入生产分支。不用于纯咨询、只读代码评审或直接部署。"
 license: Apache-2.0
 metadata:
-  version: "1.5.0"
+  version: "1.5.1"
 ---
 
 # Task Flow

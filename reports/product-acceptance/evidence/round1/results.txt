@@ -1,0 +1,91 @@
+Skill version: "1.5.0" entry hash 125a32b62ffd539c80da29af8d3e114002536ba38b5d13f31f7f14fc14160176
+Chromium 143.0.7499.0
+✔ B01 首次打开 → 建本地任务 → 关闭再开 → 拖动待验收，只保留真实录入 (935.705077ms)
+✔ B02 保留旧任务，绑定已有云效工单，不把关联说成最新状态，不重复建卡 (903.458447ms)
+✔ B03 筛选时导出全部，换设备导入，撤销或错误文件均不覆盖现有记录 (972.060371ms)
+✔ B04 320/390 手机切本地和云效、按阶段筛选、看详情和编辑、单指改阶段，无横向溢出 (1169.850682ms)
+✔ B05 跨仓有一处未通过，产品在「需跟进」能找到，不能被别仓的通过掩盖 (362.710057ms)
+✔ B06 已保存的提测卡转为生产审核，保留任务分支，旧检查与审核不复用 (409.921565ms)
+✖ B07 新增仓库还没保存就把测试改为生产，也须清空旧检查和旧审核 (656.89298ms)
+✖ B08 从云效列表编辑下一步，任务仍匹配时保留来源与搜索，不跳回本地混排 (372.470112ms)
+✔ B09 在两个页面同时编辑时，后保存的旧页面不能覆盖前一页的修改 (874.744434ms)
+✔ R01 产品只提测，规则允许直接合并 (35.275144ms)
+✔ R02 修复提测也能直接合并 (24.602204ms)
+✔ R03 测试权限不明，先停 (22.791953ms)
+✔ R04 产品要求直接进生产仍需研发审核 (25.073608ms)
+✔ R05 主开发身份无法核实，只能待审核 (24.145186ms)
+✔ R06 主开发已确认但直接合并权限不明，不能直合 (23.054259ms)
+✔ R07 已授权的主开发在规则允许时可直合生产 (21.768791ms)
+✔ R08 只要求提审即使主开发也不能代合 (22.545504ms)
+✔ R09 测试必须走合并申请，不能硬推 (28.328813ms)
+✔ R10 没设测试分支不能改投生产 (28.388931ms)
+✔ R11 生产和测试同名必须停 (26.239756ms)
+✔ R12 目标大小写不同也不能猜 (67.075068ms)
+✔ R13 不能把整个测试分支交付到生产 (32.78461ms)
+✔ R14 检查没过，即使主开发也不能合 (26.314526ms)
+✔ R15 跨仓另一个项目有自己的测试目标与强制审核 (28.174355ms)
+✔ G01 在别的任务里有未保存改动，新需求从已安装工具的最新远端主线单开，原现场不动 (190.531644ms)
+✔ G02 同名任务或缺交接摘要：列出本地、远端、其他工作区的不同证据，无变更 (185.272989ms)
+✔ G03 原任务提测后继续修，产品请求进入生产只能提审；演练仓生产未改变 (229.338223ms)
+✔ G04 指定开发基线不等于提测目标，按项目约定从 develop 而非 stg 建任务 (194.483053ms)
+✔ Y01 云效样例预检不写，明确本地导入后只刷新工单标题和状态，本人验收备注不丢 (159.806067ms)
+✔ Y02 旧快照、同号冲突、重复工单、项目错配或一批里有错时都不得部分覆盖 (381.715103ms)
+✔ Y03 两个项目显示编号相同但身份不同，指定另一个本地名称后两张独立卡同时保留 (127.156696ms)
+✔ Y04 本机只读看板自动刷新工单快照，文件出错保留旧详情并提醒，恢复后重新显示 (4605.101011ms)
+ℹ tests 32
+ℹ suites 0
+ℹ pass 30
+ℹ fail 2
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 13729.474063
+
+✖ failing tests:
+
+test at tests/pm-acceptance.test.cjs:107:1
+✖ B07 新增仓库还没保存就把测试改为生产，也须清空旧检查和旧审核 (656.89298ms)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
+  + actual - expected
+
+    {
+  +   ci: 'pass',
+  +   commit: 'ab12345',
+  +   mr: 'merged',
+  -   ci: 'unknown',
+  -   commit: '',
+  -   mr: 'unknown',
+      target: 'master',
+  +   url: 'https://example.invalid/demo/test'
+  -   url: ''
+    }
+
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: { target: 'master', commit: 'ab12345', mr: 'merged', url: 'https://example.invalid/demo/test', ci: 'pass' },
+    expected: { target: 'master', commit: '', mr: 'unknown', url: '', ci: 'unknown' },
+    operator: 'deepStrictEqual',
+    diff: 'simple'
+  }
+
+test at tests/pm-acceptance.test.cjs:114:1
+✖ B08 从云效列表编辑下一步，任务仍匹配时保留来源与搜索，不跳回本地混排 (372.470112ms)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
+  + actual - expected
+
+    {
+  +   count: 2,
+  +   query: '',
+  +   source: ''
+  -   count: 1,
+  -   query: '筛选',
+  -   source: 'yunxiao'
+    }
+
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: { source: '', query: '', count: 2 },
+    expected: { source: 'yunxiao', query: '筛选', count: 1 },
+    operator: 'deepStrictEqual',
+    diff: 'simple'
+  }

@@ -189,6 +189,10 @@ body:has(dialog[open]){overflow:hidden}
   <select id="order" aria-label="排序"><option value="recent">最近更新</option><option value="oldest">最久未动</option><option value="id">任务编号</option></select>
   <button id="reset" class="bare" hidden>清除筛选</button>
  </div>
+ <div id="outsideFilter" class="message row wrap" role="status" hidden>
+  <span>已保存。该任务不符合当前筛选条件。</span>
+  <button type="button" class="push">查看任务</button>
+ </div>
  <div id="lanes"></div>
  <section id="empty" hidden><h2></h2><p class="sub"></p><button></button></section>
  <footer id="footer"></footer>
@@ -465,7 +469,7 @@ function statusLine() {
 }
 function ciChip(ci, summary=false) {
   const label = {idle:'未运行',unknown:'未知',running:'进行中'}[ci] || CI[ci];
-  return `<span class="check ${ci}" title="${summary ? (ci==='pass'?'所有仓库 CI 均通过':'并非所有仓库的 CI 都已通过') : '此仓库 CI：'+CI[ci]}">${['pass','fail','running'].includes(ci)?icon(ci):''}CI ${label}</span>`;
+  return `<span class="check ${ci}" title="${summary ? (ci==='pass'?'所有仓库的自动检查均通过':'还有仓库的自动检查未通过或待确认') : '此仓库自动检查：'+CI[ci]}">${['pass','fail','running'].includes(ci)?icon(ci):''}CI ${label}</span>`;
 }
 function provenance(t) {
   if(t.mode!=='yunxiao') return `<span class="sourceLabel">${icon('file')}本地</span>`;
@@ -525,7 +529,7 @@ function lane(stage,items) {
       e.preventDefault(); section.classList.remove('over');
       const t=dragging; dragging=null;
       if (!t || t.stage===stage || !data.tasks.includes(t)) return;
-      try { updateTask({...t,stage},t); toast('已记录到「'+STAGE[stage]+'」，未执行任何仓库操作'); }
+      try { if (updateTask({...t,stage},t)) toast('已记录到「'+STAGE[stage]+'」，未执行任何仓库操作'); }
       catch(err) { toast(err.message); }
     };
   }
@@ -537,11 +541,14 @@ const options = (map, selected) => Object.entries(map).map(([v,s]) =>
   `<option value="${esc(v)}"${v===selected?' selected':''}>${esc(s)}</option>`).join('');
 function draw() {
   statusLine();
+  $('#outsideFilter').hidden=true;
+  $('#outsideFilter button').onclick=null;
   const tasks=data.tasks;
   const repos=[...new Set(tasks.flatMap(t=>(t.repos||[]).map(r=>r.name)))].sort();
   const previous=$('#repo').value;
   $('#repo').replaceChildren(new Option('全部仓库',''),...repos.map(n=>new Option(n,n)));
-  if (repos.includes(previous)) $('#repo').value=previous;
+  if (previous && !repos.includes(previous)) $('#repo').add(new Option(previous+'（无匹配）',previous));
+  $('#repo').value=previous;
   $('#start').hidden=live || !data.sample; $('#new').hidden=live || invalidCache;
   $('#import').hidden=live || invalidCache; $('#refresh').hidden=!live;
   const term=$('#q').value.toLowerCase().trim(), repo=$('#repo').value, stage=$('#mobileStage').value;
@@ -602,8 +609,8 @@ function detail(t) {
   const repos=(t.repos || []).map(r=>`<div class="box">
     <div class="row wrap"><b>${esc(r.name)}</b><span class="push"></span>${ciChip(r.ci || 'unknown')}</div>
     <div class="mono">${esc(r.branch || '源分支未知')} → ${esc(r.target || '目标分支未知')}<br>${esc(r.commit || '未记录提交号')}</div>
-    <div class="sub">MR · ${MR[r.mr || 'unknown']}</div>
-    ${r.url?`<a target="_blank" rel="noopener noreferrer" href="${esc(r.url)}">打开 MR ↗ · ${esc(new URL(r.url).host)}</a>`:''}
+    <div class="sub">合并申请（MR） · ${MR[r.mr || 'unknown']}</div>
+    ${r.url?`<a target="_blank" rel="noopener noreferrer" href="${esc(r.url)}">打开合并申请 ↗ · ${esc(new URL(r.url).host)}</a>`:''}
   </div>`).join('');
   const y=t.yunxiao;
   show(t.id,`
@@ -620,7 +627,7 @@ function detail(t) {
     ${t.blocked?`<p class="message">阻塞：${esc(t.blocked)}</p>`:''}
     <div class="kv"><b>下一步</b><p>${esc(t.next || '尚未记录')}</p></div>
     <div class="row"><b>关联仓库 · ${(t.repos||[]).length}</b></div>
-    ${repos || '<p class="sub">暂无仓库信息，CI 状态未知。</p>'}
+    ${repos || '<p class="sub">尚未关联仓库，无法确认自动检查结果。</p>'}
     <p class="sub">记录时间：${esc(formatDate(t))}<br>${data.sample?'示例数据。':live?'来自本机文件，只读。':'来自本机记录。'}阶段不代表已通过审核或发布。打开外部链接前请核对域名。</p>`,
     editable()?'<button id="edit" class="primary">编辑任务</button>':'');
   selectedDetail=t.id;
@@ -639,9 +646,9 @@ function repoEditor(r={}) {
     <div class="row"><b>仓库记录</b><button type="button" class="bare push">移除</button></div>
     ${input('name','仓库名 *',r.name,100,'如 storefront',true)}
     <div class="pair">${input('branch','源分支',r.branch,160)}${input('target','目标分支',r.target,160)}</div>
-    <div class="pair">${select('ci','CI',CI,r.ci)}${select('mr','MR',MR,r.mr)}</div>
+    <div class="pair">${select('ci','自动检查（CI）',CI,r.ci)}${select('mr','合并申请（MR）',MR,r.mr)}</div>
     ${input('commit','检查对应的提交号',r.commit,64,'未确认则留空')}
-    ${input('url','MR 详情页',r.url,600,'https://…，不带查询参数或凭据')}`;
+    ${input('url','合并申请链接',r.url,600,'https://…，不带查询参数或凭据')}`;
   box.querySelector('button').onclick=()=>{
     box.remove();
     $('#editor').dataset.changed='yes';
@@ -651,14 +658,24 @@ function repoEditor(r={}) {
   const note=document.createElement('small');
   note.setAttribute('role','status');
   box.append(note);
-  if (r.name) box.addEventListener('input', event=>{
-    const k=event.target.name;
-    if (!['name','branch','target','commit'].includes(k)) return;
+  // Field changes invalidate results even in a new row. Establish its first
+  // value on change, not on each keystroke of a multi-character first entry.
+  const keys=['name','branch','target','commit'];
+  const known=new Map();
+  if (r.name) for (const k of keys) known.set(k,field(k).value.trim());
+  box.addEventListener('change',({target})=>{
+    if (keys.includes(target.name)) known.set(target.name,target.value.trim());
+  });
+  box.addEventListener('input',({target})=>{
+    const k=target.name;
+    if (!known.has(k) || known.get(k)===target.value.trim()) return;
+    known.delete(k);
     field('ci').value='unknown';
-    note.textContent='版本变化，CI 已重置为未知，请重新核实。';
+    note.textContent='提交号已更换，请重新确认自动检查结果。';
     if (k!=='commit') {
       field('mr').value='unknown'; field('url').value=''; field('commit').value='';
-      note.textContent='仓库或分支变化，已清空原提交、检查和审核记录，请重新核实。';
+      known.delete('commit');
+      note.textContent='仓库或分支已更换，原提交号、自动检查和合并申请记录已清空。';
     }
   });
   $('#repoFields').append(box);
@@ -668,6 +685,11 @@ function updateTask(task,old) {
   task.updatedAt=new Date().toISOString();
   const tasks=data.sample ? [] : data.tasks;
   save({version:1,tasks:old?tasks.map(t=>t===old?task:t):[task,...tasks]});
+  // save() has already drawn the filtered board. Keep the user's place.
+  if ([...document.querySelectorAll('#lanes .card')].some(card=>card.dataset.id===task.id)) return true;
+  $('#outsideFilter').hidden=false;
+  $('#outsideFilter button').onclick=()=>detail(task);
+  return false;
 }
 function edit(old=null,stage='todo') {
   const t=old || {stage,mode:$('#mode').value||'local'};
@@ -686,10 +708,10 @@ function edit(old=null,stage='todo') {
     <div class="pair">${input('owner','负责人',t.owner,48,'姓名或代号')}${select('role','下一步角色',{'':'待定',...ROLE},t.role)}</div>
     <label class="kv"><span>下一步 / 验收方法</span><textarea rows="2" maxlength="600" name="next" placeholder="谁，还要验证什么？">${esc(t.next)}</textarea></label>
     ${input('blocked','阻塞原因',t.blocked,400,'无阻塞时留空')}
-    <p class="sub">直合提测：目标填测试分支，没开 MR 就选「无 MR」，阶段选「待验收」。转生产时重新核对目标和检查。</p>
+    <p class="sub">直合提测：目标填测试分支，没发合并申请就选「无 MR」，阶段选「待验收」。转生产时重新核对目标和检查。</p>
     <div class="kv" style="gap:12px" id="repoFields"></div>
     <button type="button" id="addRepo">${icon('plus')} 关联仓库</button>
-    <small>跨仓任务分别记录分支、提交号和检查结果。变更版本后请重核 CI；不确定就选「未知」。</small>
+    <small>跨仓任务分别记录分支、提交号和检查结果。换了版本要重新核实自动检查；不确定就选「未知」。</small>
     </form>`,
     '<span id="error" class="err" role="alert"></span><button id="cancel" class="bare push">取消</button><button type="submit" form="editor" class="primary">保存记录</button>');
   for(const r of t.repos || []) repoEditor(r);
@@ -731,10 +753,10 @@ function edit(old=null,stage='todo') {
     }
     entry.repos=[...$('#repoFields').children].map(box=>read(box,['name','branch','target','ci','mr','url','commit']));
     try {
-      updateTask(entry,old);
+      const visible=updateTask(entry,old);
       modal.close();
-      reset();
-      toast('已记录。请导出 JSON 备份，换设备时可直接导入');
+      if (visible) toast('已保存。换设备前请先导出备份。');
+      else $('#outsideFilter').scrollIntoView({block:'nearest'});
     } catch(error) { $('#error').textContent=error.message; }
   };
   (old?form.elements.title:form.elements.id).focus();
@@ -764,9 +786,9 @@ async function loadFile(file) {
 }
 function help() {
   show('看板说明',`
-    <div class="kv"><b>跟进记录，不执行交付操作</b><p>一个任务一张卡，跨仓分别记录分支、目标、提交号及 MR。提测直合可跳过「审核中」。看板角色不代表合并权限。归档不代表上线。</p></div>
+    <div class="kv"><b>跟进记录，不执行交付操作</b><p>一个任务一张卡，每个仓库分别记录分支、目标、提交号和合并申请（MR）。提测直合可跳过「审核中」。看板角色不代表合并权限。归档不代表上线。</p></div>
     <div class="kv"><b>本地与云效</b><p>本地任务靠唯一编号管理；云效任务关联已有工单。显示「仅关联」时尚未核实状态；有快照时以读取时间为准。看板只改本地交付记录，不会变更工单。刷新云端数据需由已授权的云效工具重新读取并导入。</p></div>
-    <div class="kv"><b>哪些任务需要跟进？</b><p>未归档且有阻塞、CI 失败，或进入审核但尚未记录全部仓库 CI 通过和正式 / 已合并 MR。没有记录的检查不会算通过。</p></div>
+    <div class="kv"><b>哪些任务需要跟进？</b><p>未归档的任务里，有阻塞或自动检查（CI）失败的需要跟进。进入审核后，每个仓库都要通过检查，并已正式提审或合并。没有记录的检查不算通过。</p></div>
     <div class="kv"><b>${live?'只读实时监看':'本机看板'}</b><p>${live?'只读取指定 JSON，每 2 秒检查一次。请在源文件更新记录。若文件无效，会保留最近一次成功的内容。':'点击任务编辑，或在桌面拖到另一栏。浏览器缓存不是永久存储。换设备或移动 HTML 前，点「导出」保存全部任务，再在新设备上导入。示例导出仅供学习，不可覆盖正式数据。'}</p></div>
     <p class="sub">不会自动连接 GitHub、GitLab 或云效。不记录口令、令牌、内部日志。备份是明文文件，请妥善保管。</p>`);
 }
