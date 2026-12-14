@@ -18,7 +18,7 @@ const blank=(...tasks)=>({version:1,tasks});
 const old={id:'DMS-1',title:'宿舍筛选保留楼栋',stage:'preview',next:'清空姓名后，只显示 A 楼',repos:[{name:'demo-room',branch:'task/DMS-1',target:'stg',commit:'abcdef1',ci:'pass',mr:'none'}]};
 const cloud={id:'PM-2',title:'退宿记录筛选',stage:'doing',mode:'yunxiao',next:'按月份筛选',yunxiao:{organizationId:'demo-org',projectId:'demo-dms',workItemId:'demo-2',url:'https://devops.aliyun.com/projex/project/demo-dms/req/demo-2'}};
 const sc=(p,fn)=>out?p.screenshot({path:path.join(out,fn+'.png'),fullPage:true}):Promise.resolve();
-function hash(){const h=createHash('sha256');for(const f of ['SKILL.md','board/index.html','board/watch.py','board/yunxiao.py','scripts/route.py'])h.update(f).update(fs.readFileSync(path.join(skill,f)));return h.digest('hex')}
+function hash(){const h=createHash('sha256');for(const f of ['SKILL.md','board/index.html','board/watch.py','board/history.py','board/store.py','board/track.py','board/yunxiao.py','scripts/route.py'])h.update(f).update(fs.readFileSync(path.join(skill,f)));return h.digest('hex')}
 if(out)fs.mkdirSync(out,{recursive:true});
 const before=hash();console.log('Skill',fs.readFileSync(path.join(skill,'SKILL.md'),'utf8').match(/version:.+/)?.[0],'entry hash',before);
 let browser;
@@ -161,7 +161,7 @@ function setup(t){
  const install=path.join('.agents','skills','task-flow');
  fs.mkdirSync(path.join(r,install),{recursive:true});
  // Only copy the tracked skill artifacts needed for these drills.
- for (const rel of ['SKILL.md','scripts/route.py','board/index.html','board/watch.py','board/yunxiao.py','board/README.md']){
+ for (const rel of ['SKILL.md','scripts/route.py','board/index.html','board/watch.py','board/history.py','board/store.py','board/track.py','board/yunxiao.py','board/README.md']){
   const dest=path.join(r,install,rel);fs.mkdirSync(path.dirname(dest),{recursive:true});fs.copyFileSync(path.join(skill,rel),dest);
  }
  fs.writeFileSync(path.join(r,'status.txt'),'installed');git(r,'add','--','.agents','status.txt');git(r,'commit','-m','Install test fixture');git(r,'push','origin','master');

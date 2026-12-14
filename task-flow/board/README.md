@@ -14,6 +14,37 @@
 
 浏览器可能限制本地文件缓存，移动 HTML、清缓存或退出隐私模式都可能丢失记录。**导出的 JSON 才是可迁移备份**，请确认下载完成。只在可信设备打开看板和快照，不要依赖手机文件预览器执行脚本。数据是明文，请保存在仓库外，不填令牌、口令、个人隐私或内部日志。
 
+## 让 AI 跟进同一张卡
+
+> 用 Task Flow 继续「商品有货筛选」，写进我上次选的看板。现在还没到我验收，先记下一步。
+
+- 先找你指定的仓外 JSON。如之前只在浏览器里编辑，先导出并选定那个文件；没有看板且允许新建时，默认用 `~/.task-flow/board.json`。不知道该用哪个，就说「未登记」或请你选，不另开一张同名卡。电脑换了要带原 JSON。
+- 已核实任务与分支后，AI 用下方命令登记，并读回结果。同编号、同仓库和同分支不会重复建卡。老卡或换电脑时，核实原仓库后用 `--bind-repo` 重新登记；同名同分支不能当成同一个仓。确实是同一任务要加入另一个仓库，登记时明确加 `--add-repo`。阻塞、阶段变化和交接时更新下一步；正常讨论不写。
+- 写的是本机文件，不是一直运行的聊天监听。浏览器双击版的缓存不会跟着变；用下节的「本机监看」自动读同一个文件，或重新导入。没有看板文件时，示例不是实际进度。
+
+给 AI 或研发（Python 3.9+）。现有看板每条加 `--board <仓外 JSON>`，也可通过 `TASK_FLOW_BOARD` 指向同一文件。以下任务和路径是例子。
+
+```sh
+python3 -B /path/to/task-flow/board/track.py start --id SHOP-42 --title '商品有货筛选' --repo /path/to/worktree --repo-name shop-web
+python3 -B /path/to/task-flow/board/track.py status --id SHOP-42
+python3 -B /path/to/task-flow/board/track.py update --id SHOP-42 --next '继续核对筛选后是否保留商品分类'
+python3 -B /path/to/task-flow/board/track.py update --id SHOP-42 --stage preview --trial-ready --repo /path/to/worktree --repo-name shop-web --next '产品在测试页打开有货筛选，应隐藏缺货商品并保留当前分类'
+```
+
+`--trial-ready` 只用于确有试用入口或可执行步骤、正等验收时，不表示已验收。只在开发机器测过、别人还不能试，就只记下一步。收到反馈并退回开发时，用 `--stage doing` 指定实际修改仓库，先在交接里留存旧版本，再清掉该仓旧提交号、检查和审核结果；不改目标或其他仓库。约定的交付确已完成，另用 `--stage archived --delivery-confirmed`，并写清完成范围，不把本地交付说成已上线。加 `--blocked '阻塞原因'` 记不能继续的原因，`--blocked ''` 清除。云效卡先关联真实工单，更新本地进度时还要提供 `--yunxiao 组织ID/项目ID/工作项ID`；不建工单、不改云效状态。
+
+## 流程日志和复盘
+
+打开任务的「流程日志」，可看到登记、阶段变化、阻塞和返工；可导出仅包含日志的 Markdown。看板不抄业务表、聊天、分支路径、网页链接或整份交接。自动登记与手工补记均有来源，后者按补记时间排列。
+
+如果有值得复盘的测试、决定或反复发生的问题，可请 AI 补一条脱敏记录：
+
+```sh
+python3 -B /path/to/task-flow/board/track.py record --id SHOP-42 --kind check --summary '浏览器复测筛选逻辑，原有选项保留' --evidence '使用合成测试数据复测'
+```
+
+仅保留最近 100 条（同一动作重复执行且内容没变，不重复记）；需要长期分析时定期导出。复盘时先找一个具体问题（例如测试通过却还不能给用户试），指出对应事件，再提一条规则或界面改动，用同样的脱敏场景验证。单次案例不是趋势。日志不自动修改 Skill，也不向云效或公网同步。补记前人工去敏，工具只拦常见链接、绝对路径、邮箱和凭据格式。无日志的旧 JSON 可直接打开；不要用不支持日志字段的旧版看板覆盖新快照。
+
 ## 实时看本机文件（可选）
 
 在仓库外的私人目录保存 `board.json`（从本机看板导出，或用 `{"version":1,"tasks":[]}` 起步）。用 Python 3.9+ 运行以下命令，把脚本路径替换成你的实际路径。Windows 可用 `py -3` 代替 `python3`。
@@ -71,7 +102,7 @@ python3 -B /path/to/task-flow/board/yunxiao.py board.json read.json --write
 
 - `id`：全板唯一的本地交付名，不区分大小写。`stage`：`todo / doing / preview / review / archived`。选填 `owner`、`role`（`product / dev / qa / reviewer`）、`next`、`blocked`、`updatedAt`（UTC，如 `2026-03-01T10:00:00Z`）。
 - `mode`：`local`（缺省）或 `yunxiao`。本地不带云效字段。后者需要 `yunxiao` 对象，含 `organizationId / projectId / workItemId / url`；`serialNumber` 选填，有快照时同时写 `status / readAt`。
-- `repos` 选填，每项必填 `name`；另可填 `branch / target / commit / url`（纯 HTTPS MR 链接，去掉凭据、查询和片段）、`ci`（`unknown / idle / queued / running / fail / pass`）、`mr`（`unknown / none / draft / open / merged / closed`）。检查必须对应当前提交，换版本重新核实。未知不是通过。
+- `repos` 选填，每项必填 `name`；另可填 `branch / target / commit / url`（纯 HTTPS MR 链接，去掉凭据、查询和片段）、`ci`（`unknown / idle / queued / running / fail / pass`）、`mr`（`unknown / none / draft / open / merged / closed`）。检查必须对应当前提交，换版本重新核实。未知不是通过。工具登记的仓库另有可选 `identity` 摘要；它不保存绝对路径、凭据或远程地址。
 
 ## 开发验收
 

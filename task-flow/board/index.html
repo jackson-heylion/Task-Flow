@@ -110,6 +110,17 @@ body:has(dialog[open]){overflow:hidden}
 .pair{display:grid;grid-template-columns:1fr 1fr;gap:12px;min-width:0}
 .pair>*{min-width:0}
 .box{padding:15px;border:1px solid var(--stroke);border-radius:12px;background:#f9fbfb;display:grid;gap:10px;min-width:0}
+.flowlog{border:1px solid var(--stroke);border-radius:12px;background:#fbfcfc;min-width:0}
+.flowlog summary{cursor:pointer;padding:13px 15px;font-weight:650;min-height:44px}
+.flowlog .history-count{font-weight:400;color:var(--muted);margin-left:6px}
+.log-body{display:grid;gap:13px;border-top:1px solid var(--stroke);padding:12px 15px 15px}
+.log-body button{min-height:44px}
+.log-list{list-style:none;margin:0;padding:0;border-left:2px solid #dce8e6}
+.log-list li{position:relative;display:grid;gap:4px;padding:0 0 15px 14px;min-width:0;overflow-wrap:anywhere}
+.log-list li:last-child{padding-bottom:0}
+.log-list li::before{content:"";position:absolute;left:-5px;top:6px;width:8px;height:8px;border-radius:50%;background:var(--brand)}
+.log-meta{font-size:12px;color:var(--dim)}
+.log-stage,.log-evidence{font-size:13px;color:var(--dim)}
 .mono{font:13px/1.7 ui-monospace,Menlo,monospace;overflow-wrap:anywhere}
 .err{color:var(--warn);font-size:13px;white-space:pre-line;overflow-wrap:anywhere}
 #toast{position:fixed;z-index:5;bottom:22px;left:50%;transform:translateX(-50%);background:#1b3331;color:white;font-size:14px;padding:11px 18px;border-radius:10px;box-shadow:0 3px 14px #16352c1c;max-width:92vw;width:max-content}
@@ -228,6 +239,9 @@ const icons = {
 };
 const icon = id => `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${icons[id]}"/></svg>`;
 const STAGE = {todo:'待开始',doing:'开发中',preview:'待验收',review:'审核中',archived:'已归档'};
+const LOG_KIND = {start:'登记任务',stage:'阶段变更',block:'遇到阻塞',clear:'解除阻塞',check:'验证结果',decision:'流程决策',rework:'退回修改',note:'补充记录'};
+const LOG_SOURCE = {tracker:'工具记录',manual:'人工记录'};
+const MAX_HISTORY = 100;
 const TONE = {todo:'#667788',doing:'#5c5ac7',preview:'#2077b5',review:'#ad6b19',archived:'#17745a'};
 const CI = {unknown:'未知', idle:'未运行', queued:'排队中', running:'运行中',fail:'失败',pass:'通过'};
 const MR = {unknown:'未知',none:'无 MR',draft:'草稿',open:'正式审核',merged:'已合并',closed:'已关闭未合并'};
@@ -237,6 +251,14 @@ const size = value => new TextEncoder().encode(value).length;
 const has = (o, key) => Object.prototype.hasOwnProperty.call(o, key);
 const EMPTY = () => ({version:1,tasks:[]});
 
+function privateHistory(value) {
+  // Guard against pasting links, home paths, common secret formats, or email addresses.
+  return /(?:^|[^a-z0-9_])(?:https?|file|ftp|ssh|s3):\/\//i.test(value) ||
+    /(^|[^\w/])(?:~[/\\]|\/[\w.\u0080-\uffff]|[A-Za-z]:[/\\]|\\\\)/.test(value) ||
+    /(?:(?:^|[^a-z0-9_])(?:authorization|api[ _-]?key|secret|token|password|passwd|access[ _-]?key)|令牌|口令|密码|密钥)\s*[:=：]/i.test(value) ||
+    /(?:^|[^a-z0-9_])(?:Bearer\s+[-A-Za-z0-9._~+/]+=*|(?:sk|ghp|gho|glpat|xox[baprs])[-_][A-Za-z0-9_-]{8,})/i.test(value) ||
+    /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}|-----BEGIN [A-Z ]+KEY-----/i.test(value);
+}
 function validate(data) {
   function require(ok, error) { if (!ok) throw new Error(error); }
   function fields(o, allowed, name) {
@@ -260,7 +282,7 @@ function validate(data) {
   const ids = new Set(), links = new Set();
   data.tasks.forEach((t,i) => {
     const tag = '任务 '+(i+1)+'：';
-    fields(t,['id','title','stage','owner','role','next','blocked','updatedAt','repos','mode','yunxiao'],tag);
+    fields(t,['id','title','stage','owner','role','next','blocked','updatedAt','repos','mode','yunxiao','history'],tag);
     string(t.id,64,tag+'id',true);
     const id = t.id.trim().toLowerCase();
     require(t.id === t.id.trim() && !/[\r\n]/.test(id) && !ids.has(id),tag+'编号重复或首尾有空白');
@@ -291,15 +313,40 @@ function validate(data) {
       }
       string(y.serialNumber,64,tag+'工单编号');
     } else require(t.yunxiao===undefined,tag+'本地任务不能携带云效工单');
+    if (t.history !== undefined) {
+      require(Array.isArray(t.history) && t.history.length<=MAX_HISTORY,tag+'流程日志最多 100 条');
+      let lastTime=-Infinity;
+      for (const event of t.history) {
+        const label=tag+'流程日志';
+        fields(event,['at','kind','source','summary','evidence','from','to'],label);
+        require(utc(event.at) && !event.at.startsWith('0000') && Date.parse(event.at)>=lastTime,label+'时间需为 UTC 且按先后排列');
+        lastTime=Date.parse(event.at);
+        require(typeof event.kind==='string' && has(LOG_KIND,event.kind),label+'动作不合法');
+        require(typeof event.source==='string' && has(LOG_SOURCE,event.source),label+'来源不合法');
+        for (const [field,limit,required] of [['summary',240,true],['evidence',160,false]]) {
+          string(event[field],limit,label+(required?'摘要':'依据'),required);
+          const value=event[field];
+          require(value===undefined || (value && value===value.trim()),label+'摘要和依据不能留白');
+          require(!/[\t\u0085\u2028\u2029]/.test(event[field]||'') && !privateHistory(event[field]||''),label+'不能带链接、本机路径、邮箱或凭据');
+        }
+        if (event.from!==undefined || event.to!==undefined) {
+          require(['stage','rework'].includes(event.kind) && typeof event.from==='string' &&
+            typeof event.to==='string' && has(STAGE,event.from) && has(STAGE,event.to) &&
+            event.from!==event.to,label+'阶段变更不合法');
+        }
+      }
+    }
     if (t.repos === undefined) return;
     require(Array.isArray(t.repos) && t.repos.length <= 20,tag+'repos 需为数组，最多 20 个仓库');
     const names = new Set();
     for(const r of t.repos) {
-      fields(r,['name','branch','target','commit','ci','mr','url'],tag+'仓库');
+      fields(r,['name','branch','target','commit','ci','mr','url','identity'],tag+'仓库');
       string(r.name,100,tag+'仓库名',true);
       const key = r.name.trim().toLowerCase();
       require(!names.has(key) && r.name===r.name.trim(), tag+'仓库名重复或首尾有空白'); names.add(key);
       string(r.branch,160,tag+'源分支'); string(r.target,160,tag+'目标分支');
+      if (r.identity!==undefined) require(typeof r.identity==='string' &&
+        /^[a-f0-9]{64}$/.test(r.identity),tag+'工作区绑定格式不合法');
       if (r.commit!==undefined) require(typeof r.commit === 'string' && /^[a-f0-9]{7,64}$/i.test(r.commit),tag+'提交号需为 7–64 位十六进制');
       if (r.ci!==undefined) require(typeof r.ci==='string' && has(CI,r.ci),tag+'CI 状态不合法');
       if (r.mr!==undefined) require(typeof r.mr==='string' && has(MR,r.mr),tag+'MR 状态不合法');
@@ -605,7 +652,52 @@ function show(title,body,actions='') {
 modal.oncancel=e=>{ e.preventDefault(); closeModal(); };
 // A close event can arrive after a new import dialog has already opened.
 modal.onclose=()=>{ if (!modal.open) { selectedDetail=null; modal.replaceChildren(); } };
+function historyView(history, open=false) {
+  const count=history?.length||0;
+  const items=[...(history||[])].reverse().map(event=>`<li>
+    <div class="log-meta"><b>${LOG_KIND[event.kind]}</b> · ${LOG_SOURCE[event.source]} · <time datetime="${esc(event.at)}">${esc(event.at.replace('T',' '))}</time></div>
+    <p>${esc(event.summary)}</p>
+    ${event.from?`<p class="log-stage">阶段：${STAGE[event.from]} → ${STAGE[event.to]}</p>`:''}
+    ${event.evidence?`<p class="log-evidence">依据：${esc(event.evidence)}</p>`:''}
+  </li>`).join('');
+  return `<details id="flowLog" class="flowlog"${open?' open':''}>
+    <summary>流程日志 <span class="history-count">· ${count} 条</span></summary>
+    <div class="log-body">
+      <div class="row wrap"><small>只记本地流程；时间为 UTC，最新在前。</small>
+        <button id="exportHistory" type="button" class="push"${count?'':' disabled'}>${icon('download')} 导出 Markdown</button>
+      </div>
+      ${count===MAX_HISTORY?'<small>只保留最近 100 条；如需长期复盘，请定期导出。</small>':''}
+      ${items?`<ol class="log-list" aria-label="流程日志记录">${items}</ol>`:'<p class="sub">还没有流程记录。没有记录不代表没有做过这一步。</p>'}
+    </div>
+  </details>`;
+}
+const safeMd = value => value.replace(/[\\`*_{}\[\]()#+.!|<>~:@&$]/g,'\\$&');
+function downloadHistory(t) {
+  const history=t.history || [];
+  if (!history.length) return;
+  // Export only these events, rather than raw task/private descriptions or cloud links.
+  const lines=['# Task Flow 流程日志','','按时间先后排列（UTC）。「人工记录」可能为事后补录。',''];
+  for (const event of history) {
+    lines.push(`## ${event.at} · ${LOG_KIND[event.kind]}`,'',
+      `- 来源：${LOG_SOURCE[event.source]}`,
+      `- 摘要：${safeMd(event.summary)}`);
+    if (event.from) lines.push(`- 阶段：${STAGE[event.from]} → ${STAGE[event.to]}`);
+    if (event.evidence) lines.push(`- 依据：${safeMd(event.evidence)}`);
+    lines.push('');
+  }
+  const blob=new Blob([lines.join('\n')],{type:'text/markdown;charset=utf-8'});
+  const link=document.createElement('a'), url=URL.createObjectURL(blob);
+  link.download='task-flow-流程日志-'+new Date().toISOString().replace(/[:-]/g,'').slice(0,15)+'.md';
+  link.href=url;
+  document.body.append(link); link.click(); link.remove();
+  setTimeout(()=>URL.revokeObjectURL(url),60000);
+  toast('已请求导出本任务的 Markdown 日志');
+}
 function detail(t) {
+  const keepLogOpen=selectedDetail===t.id && Boolean($('#flowLog')?.open);
+  const savedScroll=keepLogOpen?modal.scrollTop:0;
+  const logFocus=keepLogOpen && document.activeElement?.closest('#flowLog')
+    ? (document.activeElement.id==='exportHistory'?'#exportHistory':'#flowLog summary') : '';
   const repos=(t.repos || []).map(r=>`<div class="box">
     <div class="row wrap"><b>${esc(r.name)}</b><span class="push"></span>${ciChip(r.ci || 'unknown')}</div>
     <div class="mono">${esc(r.branch || '源分支未知')} → ${esc(r.target || '目标分支未知')}<br>${esc(r.commit || '未记录提交号')}</div>
@@ -626,11 +718,17 @@ function detail(t) {
     <p class="sub">${STAGE[t.stage]}　·　${esc(t.owner || '待指派')}　·　${ROLE[t.role] || '角色未定'}</p>
     ${t.blocked?`<p class="message">阻塞：${esc(t.blocked)}</p>`:''}
     <div class="kv"><b>下一步</b><p>${esc(t.next || '尚未记录')}</p></div>
+    ${historyView(t.history,keepLogOpen)}
     <div class="row"><b>关联仓库 · ${(t.repos||[]).length}</b></div>
     ${repos || '<p class="sub">尚未关联仓库，无法确认自动检查结果。</p>'}
     <p class="sub">记录时间：${esc(formatDate(t))}<br>${data.sample?'示例数据。':live?'来自本机文件，只读。':'来自本机记录。'}阶段不代表已通过审核或发布。打开外部链接前请核对域名。</p>`,
     editable()?'<button id="edit" class="primary">编辑任务</button>':'');
   selectedDetail=t.id;
+  $('#exportHistory').onclick=()=>downloadHistory(t);
+  if (keepLogOpen) {
+    if (logFocus) $(logFocus).focus({preventScroll:true});
+    modal.scrollTop=savedScroll;
+  }
   if(editable()) $('#edit').onclick=()=>edit(t);
 }
 function input(k,label,value,limit,placeholder='',required=false) {
@@ -639,9 +737,11 @@ function input(k,label,value,limit,placeholder='',required=false) {
 function select(k,label,map,value) {
   return `<label class="kv"><span>${label}</span><select name="${k}">${options(map,value)}</select></label>`;
 }
+const repoBindings=new WeakMap();
 function repoEditor(r={}) {
   const box=document.createElement('div');
   box.className='box';
+  if (r.identity) repoBindings.set(box,{name:r.name,identity:r.identity});
   box.innerHTML=`
     <div class="row"><b>仓库记录</b><button type="button" class="bare push">移除</button></div>
     ${input('name','仓库名 *',r.name,100,'如 storefront',true)}
@@ -683,6 +783,34 @@ function repoEditor(r={}) {
 function updateTask(task,old) {
   if (live || invalidCache || (old && !data.tasks.includes(old))) throw new Error('看板已变化，未写入。请重新打开任务。');
   task.updatedAt=new Date().toISOString();
+  const entries=[...(old?.history||[])];
+  const rework=Boolean(old && ['preview','review'].includes(old.stage) && task.stage==='doing');
+  let previousCommit;
+  if (rework) {
+    const oldRepos=old.repos||[], newRepos=task.repos||[];
+    if (oldRepos.length>1 || newRepos.length>1)
+      throw new Error('这条任务涉及多个仓库。请用 Task Flow 跟踪命令指定要返工的仓库，原记录未改动。');
+    if (oldRepos.length && newRepos.length && oldRepos[0].name!==newRepos[0].name)
+      throw new Error('变更关联仓库和退回开发请分开处理，原记录未改动。');
+    previousCommit=oldRepos[0]?.commit;
+    task.repos=newRepos.map(({commit,ci,mr,url,...repo})=>repo);
+  }
+  const emit=(kind,summary,transition={})=>{
+    if (entries.length && Date.parse(entries[entries.length-1].at)>Date.parse(task.updatedAt))
+      throw new Error('流程日志上一条时间晚于本机时间，请核对时钟后重试。');
+    entries.push({at:task.updatedAt,kind,source:'manual',summary,...transition});
+  };
+  if (!old) emit('start','在本机看板登记任务');
+  else if (old.stage!==task.stage) {
+    emit(rework?'rework':'stage',rework?'退回开发，旧检查和审核不再代表本轮':'手动调整了本机跟进阶段', {
+      from:old.stage,to:task.stage,...(previousCommit?{evidence:'旧提交 '+previousCommit}:{})
+    });
+  }
+  if (Boolean(old?.blocked?.trim())!==Boolean(task.blocked?.trim())) {
+    if (task.blocked?.trim()) emit('block','在本机看板标记为受阻');
+    else emit('clear','在本机看板标记阻塞已解除');
+  }
+  if (old?.history || entries.length) task.history=entries.slice(-MAX_HISTORY);
   const tasks=data.sample ? [] : data.tasks;
   save({version:1,tasks:old?tasks.map(t=>t===old?task:t):[task,...tasks]});
   // save() has already drawn the filtered board. Keep the user's place.
@@ -751,7 +879,12 @@ function edit(old=null,stage='todo') {
     if(entry.mode==='yunxiao') {
       entry.yunxiao=y || {...read(form,['organizationId','projectId','workItemId']),url:form.elements.ticketUrl.value.trim()};
     }
-    entry.repos=[...$('#repoFields').children].map(box=>read(box,['name','branch','target','ci','mr','url','commit']));
+    entry.repos=[...$('#repoFields').children].map(box=>{
+      const repo=read(box,['name','branch','target','ci','mr','url','commit']);
+      const binding=repoBindings.get(box);
+      if (binding && binding.name===repo.name) repo.identity=binding.identity;
+      return repo;
+    });
     try {
       const visible=updateTask(entry,old);
       modal.close();
@@ -790,6 +923,7 @@ function help() {
     <div class="kv"><b>本地与云效</b><p>本地任务靠唯一编号管理；云效任务关联已有工单。显示「仅关联」时尚未核实状态；有快照时以读取时间为准。看板只改本地交付记录，不会变更工单。刷新云端数据需由已授权的云效工具重新读取并导入。</p></div>
     <div class="kv"><b>哪些任务需要跟进？</b><p>未归档的任务里，有阻塞或自动检查（CI）失败的需要跟进。进入审核后，每个仓库都要通过检查，并已正式提审或合并。没有记录的检查不算通过。</p></div>
     <div class="kv"><b>${live?'只读实时监看':'本机看板'}</b><p>${live?'只读取指定 JSON，每 2 秒检查一次。请在源文件更新记录。若文件无效，会保留最近一次成功的内容。':'点击任务编辑，或在桌面拖到另一栏。浏览器缓存不是永久存储。换设备或移动 HTML 前，点「导出」保存全部任务，再在新设备上导入。示例导出仅供学习，不可覆盖正式数据。'}</p></div>
+    <div class="kv"><b>看流程、导出复盘</b><p>打开任务，再展开「流程日志」。可把这条任务的流程导出为 Markdown，不包含任务原备注或云效链接。旧数据没日志时可正常打开；已有日志请用新版看板编辑。</p></div>
     <p class="sub">不会自动连接 GitHub、GitLab 或云效。不记录口令、令牌、内部日志。备份是明文文件，请妥善保管。</p>`);
 }
 async function poll() {

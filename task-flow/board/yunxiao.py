@@ -5,33 +5,14 @@ No network access and no credentials. The input contract is in README.md.
 
 import argparse
 import json
-import os
 import re
 import stat
-import tempfile
-from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 
+from history import validate_history
+from store import board_bytes, exclusive_writer, fields, require, text, write_board
 from watch import LIMIT, snapshot
-
-
-def require(value, reason):
-    if not value:
-        raise ValueError(reason)
-
-
-def fields(obj, keys):
-    require(isinstance(obj, dict) and not set(obj) - set(keys.split()),
-            "unexpected fields; use the documented minimal projection")
-
-
-def text(value, limit):
-    require(isinstance(value, str) and value.strip() == value and value
-            and len(value.encode("utf-16-le")) <= limit * 2
-            and not re.search(r"[\x00-\x08\x0a-\x1f\x7f\u202a-\u202e\u2066-\u2069]", value),
-            "invalid text or length")
-    return value
 
 
 def identity(value):
@@ -62,6 +43,8 @@ def merge(board, feed):
     names, linked, seen = set(), {}, set()
     for i, t in enumerate(tasks):
         require(isinstance(t, dict), "invalid task")
+        if "history" in t:
+            validate_history(t["history"])
         name = text(t.get("id"), 64).lower()
         require(name not in names, "duplicate delivery ID")
         names.add(name)
@@ -118,20 +101,6 @@ def merge(board, feed):
     return {"version": 1, "tasks": tasks}
 
 
-@contextmanager
-def exclusive_writer(board):
-    # One short-lived lock directory per board; mkdir is exclusive on Windows and POSIX.
-    lock = board.with_name("." + board.name + ".task-flow.lock")
-    try:
-        lock.mkdir(mode=0o700)
-    except FileExistsError as error:
-        raise ValueError("board locked by another import; wait and retry") from error
-    try:
-        yield
-    finally:
-        lock.rmdir()
-
-
 def run(board, feed, write=False):
     require(board.suffix.lower() == ".json" and feed.suffix.lower() == ".json"
             and board.resolve() != feed.resolve(), "supply two distinct .json files")
@@ -147,24 +116,10 @@ def apply_read(board, feed, write):
     original = json.loads(before) if before is not None else {"version": 1, "tasks": []}
     incoming = json.loads(feed.read_text(encoding="utf-8-sig"))
     updated = merge(original, incoming)
-    payload = json.dumps(updated, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode()
-    require(len(payload) <= LIMIT, "board exceeds 2 MiB")
     if write:
-        temp = None
-        try:
-            with tempfile.NamedTemporaryFile(dir=board.parent, delete=False) as f:
-                temp = Path(f.name)
-                f.write(payload)
-                f.flush()
-                os.fsync(f.fileno())
-            if before is not None:
-                require(snapshot(board) == before, "board changed; re-read before applying")
-                os.replace(temp, board)
-            else:
-                os.link(temp, board)  # create only; never replace a concurrent first writer
-        finally:
-            if temp is not None:
-                temp.unlink(missing_ok=True)
+        write_board(board, before, updated)
+    else:
+        board_bytes(updated)
     return len(incoming["items"]), len(updated["tasks"])
 
 

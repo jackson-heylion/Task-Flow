@@ -1,0 +1,268 @@
+"""在指定的仓外看板登记实际任务；不推代码、不写云效。Python 3.9+。"""
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import subprocess
+from datetime import datetime, timezone
+from pathlib import Path
+
+from history import MANUAL_KINDS, log_event, validate_history
+from store import exclusive_writer, fields, require, text, write_board
+from watch import snapshot
+from yunxiao import key
+
+STAGES = {
+    "todo": "待开始", "doing": "开发中", "preview": "待验收",
+    "review": "审核中", "archived": "已归档",
+}
+
+
+def board_path(source, write):
+    default = Path.home() / ".task-flow" / "board.json"
+    path = Path(source or os.environ.get("TASK_FLOW_BOARD") or default).expanduser().absolute()
+    require(path.suffix.lower() == ".json" and not path.is_symlink(), "请指定非链接的 .json 看板文件")
+    require(not any((p / ".git").exists() or ((p / "HEAD").is_file() and (p / "objects").is_dir())
+                    for p in path.resolve().parents), "看板请放在 Git 仓库外")
+    if write and path.parent == default.parent:
+        path.parent.mkdir(mode=0o700, exist_ok=True)
+        require(not path.parent.is_symlink() and not path.parent.stat().st_mode & 0o077, "默认看板目录须为本人私有（0700）")
+    return path
+
+
+def repo_info(repo):
+    # Linked worktrees share the Git common directory. Two unrelated local
+    # repositories do not become the same task merely by sharing a branch name.
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    try:
+        worktree = Path(repo).expanduser().resolve(strict=True)
+        git = ["git", "-C", str(worktree)]
+
+        def read(*args):
+            return subprocess.run(git + list(args), env=env, stdin=subprocess.DEVNULL,
+                                  capture_output=True, text=True, check=True, timeout=5).stdout.rstrip("\n")
+
+        branch = text(read("symbolic-ref", "--quiet", "--short", "HEAD"), 160)
+        common = (worktree / read("rev-parse", "--git-common-dir")).resolve(strict=True)
+        info = common.stat()
+        identity_prefix = f"task-flow-local-repo-v1\0{info.st_dev}\0{info.st_ino}\0"
+        identity = hashlib.sha256(identity_prefix.encode() + os.fsencode(common)).hexdigest()
+        return branch, identity
+    except (subprocess.SubprocessError, OSError) as error:
+        raise ValueError("无法核实分支和仓库；请检查工作区（不能是 detached HEAD）") from error
+
+
+def read_board(path):
+    if not path.exists():
+        return None, {"version": 1, "tasks": []}
+    original = snapshot(path)
+    data = json.loads(original.decode("utf-8-sig"))
+    require(not data.get("sample") and len(data["tasks"]) <= 1000, "请选择正式看板，不使用示例数据")
+    names, linked = set(), set()
+    for entry in data["tasks"]:
+        fields(entry, "id title mode stage repos next blocked owner role updatedAt yunxiao history")
+        if "history" in entry:
+            validate_history(entry["history"])
+        name = text(entry.get("id"), 64).lower()
+        require(name not in names and entry.get("stage") in STAGES, "看板任务编号重复或阶段无效")
+        mode = entry.get("mode", "local")
+        require(mode in ("local", "yunxiao") and (mode == "yunxiao") == ("yunxiao" in entry),
+                "看板管理方式或云效关联无效")
+        names.add(name)
+        if mode == "yunxiao":
+            source = entry["yunxiao"]
+            fields(source, "organizationId projectId workItemId url status readAt serialNumber")
+            ref = key(source)
+            require(ref not in linked, "同一云效工单重复登记")
+            linked.add(ref)
+        repos = entry.get("repos", [])
+        require(isinstance(repos, list) and len(repos) <= 20, "仓库信息格式无效")
+        aliases = set()
+        for repo in repos:
+            fields(repo, "name branch target commit ci mr url identity")
+            if "identity" in repo:
+                require(isinstance(repo["identity"], str) and re.fullmatch(r"[0-9a-f]{64}", repo["identity"]),
+                        "看板的仓库绑定格式无效")
+            alias = text(repo.get("name"), 100).lower()
+            require(alias not in aliases, "同一任务有重复仓库名")
+            aliases.add(alias)
+    return original, data
+
+
+def run(args):
+    writing = args.action != "status"
+    path = board_path(args.board, writing)
+    name = text(args.id, 64).lower()
+    if not writing:
+        _, data = read_board(path)
+        match = next((t for t in data["tasks"] if t["id"].lower() == name), None)
+        return describe(path, match) if match else ("未登记：" + str(path), 1)
+    repo_path, repo_name = getattr(args, "repo", None), getattr(args, "repo_name", None)
+    require(bool(repo_path) == bool(repo_name), "--repo 和 --repo-name 请一起填写")
+    require(args.action != "start" or repo_path, "登记任务时请指定实际任务工作区和仓库名")
+    require(not getattr(args, "add_repo", False) or repo_path, "增加仓库时请指定实际任务工作区")
+    require(not getattr(args, "bind_repo", False) or repo_path, "确认仓库绑定时请指定实际任务工作区")
+    # A new task never inherits a title or an environment branch from Git.
+    branch, identity = repo_info(repo_path) if repo_path else (None, None)
+    trimmed = False
+    with exclusive_writer(path):
+        before, data = read_board(path)
+        tasks = data["tasks"]
+        index = next((i for i, t in enumerate(tasks) if t["id"].lower() == name), None)
+        if index is None:
+            require(args.action == "start" and args.title and not args.yunxiao,
+                    "看板未登记：本地任务用 start 并指定标题；云效先关联已有工单")
+            require(len(tasks) < 1000, "看板最多 1000 项")
+            previous = None
+            task = {"id": args.id, "title": text(args.title, 160), "mode": "local", "stage": "doing"}
+        else:
+            previous = tasks[index]
+            task = dict(previous)
+            if task.get("mode", "local") == "yunxiao":
+                require(args.yunxiao and tuple(args.yunxiao.split("/")) == key(task["yunxiao"]),
+                        "已有云效卡，请核对并明确组织/项目/工作项；不能覆盖其关联")
+            else:
+                require(not args.yunxiao, "本地任务不能改绑云效")
+            title = getattr(args, "title", None)
+            require(not title or title == task["title"], "同编号对应不同标题，请先核对任务")
+        repo_index = None
+        if branch:
+            repo = text(repo_name, 100)
+            repos = list(task.get("repos", []))
+            repo_index = next((i for i, r in enumerate(repos) if r["name"].lower() == repo.lower()), None)
+            if repo_index is None:
+                require(not repos or args.add_repo, "任务已有其他仓库；请核对是否为同一任务，确认后加 --add-repo")
+                require(len(repos) < 20, "每项任务最多 20 个仓库")
+                repo_index = len(repos)
+                repos.append({"name": repo, "branch": branch, "identity": identity})
+                if previous and len(repos) > 1:
+                    trimmed |= log_event(task, "decision", "同一任务增加了一个已核对的仓库")
+            else:
+                found = repos[repo_index]
+                require((found.get("branch") or branch) == branch, "工作区与已登记分支不同，请先核对")
+                bound = found.get("identity")
+                require(bound == identity or args.bind_repo,
+                        "工作区不是已登记的仓库，或旧卡还未绑定。核实原仓库后，再用 --bind-repo；勿凭同名或同分支继续")
+                if not found.get("branch") or bound != identity:
+                    repos[repo_index] = {**found, "branch": branch, "identity": identity}
+            task["repos"] = repos
+        if previous is None:
+            trimmed |= log_event(task, "start", "核对实际任务分支后登记看板", evidence="读取指定工作区的 Git 分支")
+        if args.action == "record":
+            trimmed |= log_event(task, args.kind, args.summary, source="manual", evidence=args.evidence)
+        if args.action == "update":
+            prior_stage = task["stage"]
+            if args.stage:
+                require(args.next, "切换阶段须填写下一步或交付回执")
+                require(task["stage"] != "archived" or args.stage == "archived",
+                        "任务已归档；新范围另开任务，不覆盖旧交付")
+                if args.stage == "preview":
+                    require(repo_index is not None and args.trial_ready
+                            and all(r.get("branch") for r in task["repos"]),
+                            "请核对实际任务分支，已有可试入口或复现步骤并确实等待验收才用 --trial-ready")
+                if args.stage == "archived":
+                    require(args.delivery_confirmed,
+                            "仅当约定交付已确认完成，才用 --delivery-confirmed；自测通过或等人确认不算")
+                if args.stage == "doing":
+                    require(repo_index is not None or task["stage"] not in ("preview", "review"),
+                            "退回开发请指定受影响的实际工作区")
+                    if repo_index is not None:
+                        repo = task["repos"][repo_index]
+                        cleaned = {k: v for k, v in repo.items() if k not in ("commit", "ci", "mr", "url")}
+                        # Keep only the old version identifier in history; do
+                        # not copy MR URLs, notes or possibly unrelated data.
+                        if repo != cleaned or prior_stage in ("preview", "review"):
+                            commit = repo.get("commit", "")
+                            evidence = "旧提交 " + commit if isinstance(commit, str) and re.fullmatch(r"[0-9a-fA-F]{7,64}", commit) else None
+                            transition = (prior_stage, "doing") if prior_stage != "doing" else None
+                            trimmed |= log_event(task, "rework", "退回开发，旧检查和审核不再代表本轮", evidence=evidence,
+                                                 transition=transition)
+                        task["repos"][repo_index] = cleaned
+                if args.stage != prior_stage and (args.stage != "doing" or prior_stage not in ("preview", "review")):
+                    summary, receipt = {
+                        "doing": ("任务开始执行", None),
+                        "preview": ("已提供可试方式，等待验收", "执行者已核对，不代表用户验收通过"),
+                        "archived": ("本次约定的交付范围已确认完成", "执行者已登记交付回执，不代表上线"),
+                    }[args.stage]
+                    trimmed |= log_event(task, "stage", summary, evidence=receipt, transition=(prior_stage, args.stage))
+                task["stage"] = args.stage
+            if args.next:
+                task["next"] = text(args.next, 600)
+            if args.blocked is not None:
+                was_blocked = task.get("blocked")
+                if args.blocked:
+                    task["blocked"] = text(args.blocked, 400)
+                    if was_blocked != args.blocked:
+                        trimmed |= log_event(task, "block", "阻塞情况有变化" if was_blocked else "任务已记录阻塞")
+                else:
+                    task.pop("blocked", None)
+                    if was_blocked:
+                        trimmed |= log_event(task, "clear", "任务阻塞已解除")
+            if args.owner:
+                task["owner"] = text(args.owner, 48)
+        if task == previous:
+            return describe(path, task, "无变化")
+        task["updatedAt"] = datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+        if index is None:
+            tasks.append(task)
+        else:
+            tasks[index] = task
+        write_board(path, before, data)
+        output, code = describe(path, task, "已登记" if previous is None else "已更新")
+        if trimmed:
+            output += "\n流程日志已保留最近 100 条。如需完整留存，请定期导出。"
+        return output, code
+
+
+def describe(path, task, result="已登记"):
+    line = f"{result}：{task['id']} · {STAGES[task['stage']]} · {path}"
+    if task.get("next"):
+        line += f"\n下一步 / 交接：{task['next']}"
+    if task.get("blocked"):
+        line += f"\n阻塞：{task['blocked']}"
+    return line, 0
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    sub = parser.add_subparsers(dest="action", required=True)
+    for action in ("status", "start", "update", "record"):
+        cmd = sub.add_parser(action, allow_abbrev=False)
+        cmd.add_argument("--board", help="明确选定的仓外看板；否则读取 TASK_FLOW_BOARD，再默认 ~/.task-flow/board.json")
+        cmd.add_argument("--id", required=True, help="已核对的任务名或交付编号")
+        if action != "status":
+            cmd.add_argument("--yunxiao", help="已核实的组织/项目/工作项 ID，只跟踪已有卡")
+        if action in ("start", "update"):
+            cmd.add_argument("--repo", help="已核实的任务工作区")
+            cmd.add_argument("--repo-name", help="看板上的仓库名，不保存本机路径")
+            cmd.add_argument("--title", help="新本地任务必填；已登记标题不覆盖")
+            cmd.add_argument("--add-repo", action="store_true", help="已核实是同一任务，明确加一个新仓库")
+            cmd.add_argument("--bind-repo", action="store_true", help="手工核实原仓后，才给旧卡或迁移卡绑定当前工作区")
+        if action == "record":
+            cmd.add_argument("--kind", choices=MANUAL_KINDS, required=True)
+            cmd.add_argument("--summary", required=True, help="仅记已核对的脱敏事实；按补录时间，不伪造发生时间")
+            cmd.add_argument("--evidence", help="脱敏、可复核的依据说明，不附链接或原始日志")
+        if action == "update":
+            cmd.add_argument("--stage", choices=("doing", "preview", "archived"))
+            checks = cmd.add_mutually_exclusive_group()
+            checks.add_argument("--trial-ready", action="store_true", help="可试并确实在等验收，不代表已验收")
+            checks.add_argument("--delivery-confirmed", action="store_true", help="本次约定的交付范围已确认完成，不代表上线")
+            cmd.add_argument("--next", help="给谁、从哪试、预期结果或下一步")
+            cmd.add_argument("--owner", help="已确认的负责人")
+            cmd.add_argument("--blocked", help="阻塞原因；传空串清除")
+    try:
+        args = parser.parse_args()
+        if args.action == "update":
+            require(not args.trial_ready or args.stage == "preview", "--trial-ready 仅用于标待验收")
+            require(not args.delivery_confirmed or args.stage == "archived", "--delivery-confirmed 仅用于已确认的归档")
+        output, code = run(args)
+    except (KeyError, TypeError, ValueError, OSError, RecursionError) as error:
+        parser.error(str(error))
+    print(output)
+    return code
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
