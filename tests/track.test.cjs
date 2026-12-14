@@ -277,3 +277,65 @@ test('legacy repo entries remain readable; migrate only after manual binding', t
   assert.equal(card().repos[0].ci,'pass');
   assert.equal(card().stage,'doing');
 });
+
+test('an archive without an original repo or branch cannot be rebound by resuming', t => {
+  const {args,start,run,card,write,board} = setup(t);
+  assert.equal(start().status,0);
+  const archived={...card(),stage:'archived'};
+  const {branch,...unscoped}=archived.repos[0];
+  for (const repos of [undefined, [], [unscoped]]) {
+    write({version:1,tasks:[{...archived,repos}]});
+    const original=fs.readFileSync(board);
+    const res=run('update',...args,'--stage','doing','--resume-delivery','--next','核对提测');
+    assert.equal(res.status,2);
+    assert.match(res.stderr,/先核对原仓库与已登记分支/);
+    assert.deepEqual(fs.readFileSync(board),original);
+  }
+});
+
+test('an explicit new delivery round may resume an archived local task without copying it', t => {
+  const {args,git,start,run,card,write,board} = setup(t);
+  assert.equal(start().status,0);
+  assert.equal(run('update','--id','DEMO-42','--stage','archived','--delivery-confirmed',
+    '--next','完成本地交付，未发布').status,0);
+  const row=card(), oldHistory=row.history;
+  row.repos[0]={...row.repos[0],target:'dev',ci:'pass',commit:'a1b2c3d',mr:'merged',url:'https://example.invalid/path'};
+  row.repos[1]={name:'other',branch:'feat/other',target:'qa',ci:'unknown'};
+  write({version:1,tasks:[row]});
+  assert.match(run('update',...args,'--stage','doing','--next','同一功能继续').stderr,/已归档/);
+  assert.match(run('update','--id','DEMO-42','--stage','doing','--resume-delivery','--next','同一功能继续').stderr,/原工作区/);
+  git('switch','-c','feat/wrong');
+  assert.match(run('update',...args,'--stage','doing','--resume-delivery','--next','同一功能继续').stderr,/工作区与已登记分支不同/);
+  git('switch','feat/demo-42');
+  const updated=run('update',...args,'--stage','doing','--resume-delivery','--next','已另获授权，先核对测试交付');
+  assert.equal(updated.status,0,updated.stderr);
+  assert.equal(card().stage,'doing');
+  assert.deepEqual(card().repos,[{name:'demo-web',branch:'feat/demo-42',identity:row.repos[0].identity},row.repos[1]]);
+  assert.deepEqual(card().history.slice(0,oldHistory.length),oldHistory);
+  assert.deepEqual(card().history.slice(oldHistory.length).map(e=>e.kind),['note','stage']);
+  assert.equal(card().history.at(-2).evidence,'旧提交 a1b2c3d');
+  assert.ok(!JSON.stringify(card().history).includes('example.invalid'));
+  const resumed=card().history.at(-1);
+  assert.equal(resumed.from,'archived'); assert.equal(resumed.to,'doing');
+  assert.match(resumed.evidence,/不表示已提测或上线/);
+  assert.equal(JSON.parse(fs.readFileSync(board,'utf8')).tasks.length,1);
+  assert.equal(run('update',...args,'--stage','doing','--resume-delivery','--next','重复开启').status,2);
+});
+
+test('resume keeps a linked snapshot intact and cannot add or replace a repo in the same step',t=>{
+  const {args,start,run,card,write,board} = setup(t);
+  assert.equal(start().status,0);
+  const yunxiao={organizationId:'org',projectId:'web',workItemId:'item',
+    url:'https://devops.aliyun.com/projex/web/req/item',status:'进行中',readAt:'2026-01-01T00:00:00Z'};
+  write({version:1,tasks:[{...card(),mode:'yunxiao',yunxiao,stage:'archived'}]});
+  const original=fs.readFileSync(board);
+  const resume=(...options)=>run('update',...args,'--stage','doing','--resume-delivery','--next','核对本地提测范围',...options);
+  const link=['--yunxiao','org/web/item'];
+  for (const options of [[],['--yunxiao','org/another/item'],[...link,'--add-repo'],[...link,'--bind-repo']]) {
+    assert.equal(resume(...options).status,2);
+    assert.deepEqual(fs.readFileSync(board),original);
+  }
+  assert.equal(resume(...link).status,0);
+  assert.deepEqual(card().yunxiao,yunxiao);
+  assert.equal(card().stage,'doing');
+});

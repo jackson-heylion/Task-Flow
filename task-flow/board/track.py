@@ -132,6 +132,9 @@ def run(args):
             repo = text(repo_name, 100)
             repos = list(task.get("repos", []))
             repo_index = next((i for i, r in enumerate(repos) if r["name"].lower() == repo.lower()), None)
+            if args.action == "update" and args.resume_delivery:
+                require(repo_index is not None and repos[repo_index].get("branch"),
+                        "续接前请先核对原仓库与已登记分支，不能在续接时补建仓库或分支")
             if repo_index is None:
                 require(not repos or args.add_repo, "任务已有其他仓库；请核对是否为同一任务，确认后加 --add-repo")
                 require(len(repos) < 20, "每项任务最多 20 个仓库")
@@ -156,8 +159,12 @@ def run(args):
             prior_stage = task["stage"]
             if args.stage:
                 require(args.next, "切换阶段须填写下一步或交付回执")
-                require(task["stage"] != "archived" or args.stage == "archived",
-                        "任务已归档；新范围另开任务，不覆盖旧交付")
+                resume = prior_stage == "archived" and args.stage == "doing" and args.resume_delivery
+                require(task["stage"] != "archived" or args.stage == "archived" or resume,
+                        "任务已归档；另获授权继续同一范围时，核实原工作区后用 --resume-delivery；新范围另开")
+                if args.resume_delivery:
+                    require(resume and repo_index is not None,
+                            "仅在原工作区对已归档的同一任务恢复下一回合交付")
                 if args.stage == "preview":
                     require(repo_index is not None and args.trial_ready
                             and all(r.get("branch") for r in task["repos"]),
@@ -170,15 +177,22 @@ def run(args):
                             "退回开发请指定受影响的实际工作区")
                     if repo_index is not None:
                         repo = task["repos"][repo_index]
-                        cleaned = {k: v for k, v in repo.items() if k not in ("commit", "ci", "mr", "url")}
+                        old_fields = {"commit", "ci", "mr", "url"}
+                        if resume:
+                            old_fields.add("target")
+                        cleaned = {k: v for k, v in repo.items() if k not in old_fields}
                         # Keep only the old version identifier in history; do
                         # not copy MR URLs, notes or possibly unrelated data.
                         if repo != cleaned or prior_stage in ("preview", "review"):
                             commit = repo.get("commit", "")
                             evidence = "旧提交 " + commit if isinstance(commit, str) and re.fullmatch(r"[0-9a-fA-F]{7,64}", commit) else None
-                            transition = (prior_stage, "doing") if prior_stage != "doing" else None
-                            trimmed |= log_event(task, "rework", "退回开发，旧检查和审核不再代表本轮", evidence=evidence,
-                                                 transition=transition)
+                            transition = (prior_stage, "doing") if prior_stage not in ("doing", "archived") else None
+                            if resume:
+                                # Further delivery is not a defect or a failed review.
+                                trimmed |= log_event(task, "note", "继续交付，旧检查和审核不再代表本轮", evidence=evidence)
+                            else:
+                                trimmed |= log_event(task, "rework", "退回开发，旧检查和审核不再代表本轮",
+                                                     evidence=evidence, transition=transition)
                         task["repos"][repo_index] = cleaned
                 if args.stage != prior_stage and (args.stage != "doing" or prior_stage not in ("preview", "review")):
                     summary, receipt = {
@@ -186,6 +200,8 @@ def run(args):
                         "preview": ("已提供可试方式，等待验收", "执行者已核对，不代表用户验收通过"),
                         "archived": ("本次约定的交付范围已确认完成", "执行者已登记交付回执，不代表上线"),
                     }[args.stage]
+                    if resume:
+                        summary, receipt = "同一任务继续交付", "操作人确认已另获授权；不表示已提测或上线"
                     trimmed |= log_event(task, "stage", summary, evidence=receipt, transition=(prior_stage, args.stage))
                 task["stage"] = args.stage
             if args.next:
@@ -246,6 +262,8 @@ def main():
             cmd.add_argument("--evidence", help="脱敏、可复核的依据说明，不附链接或原始日志")
         if action == "update":
             cmd.add_argument("--stage", choices=("doing", "preview", "archived"))
+            cmd.add_argument("--resume-delivery", action="store_true",
+                             help="已另获授权，继续旧卡同一范围未结束的后续交付；不代表提测或上线")
             checks = cmd.add_mutually_exclusive_group()
             checks.add_argument("--trial-ready", action="store_true", help="可试并确实在等验收，不代表已验收")
             checks.add_argument("--delivery-confirmed", action="store_true", help="本次约定的交付范围已确认完成，不代表上线")
@@ -255,6 +273,8 @@ def main():
     try:
         args = parser.parse_args()
         if args.action == "update":
+            require(not args.resume_delivery or (args.stage == "doing" and not (args.add_repo or args.bind_repo)),
+                    "--resume-delivery 必须明确恢复到开发中；先单独核实原仓库，不能顺带换仓")
             require(not args.trial_ready or args.stage == "preview", "--trial-ready 仅用于标待验收")
             require(not args.delivery_confirmed or args.stage == "archived", "--delivery-confirmed 仅用于已确认的归档")
         output, code = run(args)

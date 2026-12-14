@@ -170,6 +170,55 @@ const boundRepo={
   commit:'abc1234',ci:'pass',mr:'open',url:'https://example.invalid/pull/1',
   identity:'1a'.repeat(32)
 };
+test('mobile: a tracker archive with no commit still needs an explicit handoff; checks survive export',async t=>{
+  const {name,branch,identity}=boundRepo;
+  const history=[
+    {at:'2026-01-01T10:00:00Z',kind:'check',source:'manual',
+      summary:'目标环境实测：打开筛选。仅隔离验证：批量保存。未测及原因：线上会发通知。'},
+    {at:'2026-01-01T10:02:00Z',kind:'stage',source:'tracker',summary:'本次约定的交付范围已确认完成',
+      from:'doing',to:'archived'}
+  ];
+  const task={...sample,stage:'archived',repos:[{name,branch,identity}],history};
+  for(const width of [320,390]) {
+    const p=await open(t,{width});
+    await load(p,body(task)); await p.tap('#confirm');
+    await p.tap('.card'); await p.tap('#flowLog summary');
+    const log=(await download(p,'#exportHistory')).content;
+    assert.ok(log.includes(history[0].summary));
+    assert.ok(!log.includes(identity));
+    await p.tap('#edit');
+    await p.selectOption('[name=stage]','doing'); await p.tap('[type=submit]');
+    assert.equal(await p.isVisible('#dialog[open]'),true);
+    assert.match(await p.innerText('#error'),/原分支/);
+    assert.equal(await p.evaluate(()=>document.querySelector('#dialog').scrollWidth<=document.querySelector('#dialog').clientWidth),true);
+    p.once('dialog',dialog=>dialog.accept()); await p.tap('#cancel');
+    assert.deepEqual(JSON.parse((await download(p,'#export')).content).tasks[0],task);
+  }
+});
+
+test('archived delivery cannot be reopened by drag or edit, but a plain card can be moved',async t=>{
+  const p=await open(t);
+  const task={...sample,stage:'archived',repos:[{...boundRepo,mr:'merged'}],history:logged};
+  const exported=async()=>JSON.parse((await download(p,'#export')).content).tasks[0];
+  await load(p,body(task)); await p.click('#confirm');
+  await p.dragAndDrop('.card','[data-stage=doing]');
+  await p.locator('#toast').filter({hasText:'上次的交付记录'}).waitFor({state:'visible'});
+  assert.deepEqual(await exported(),task);
+  await p.click('.card'); await p.click('#edit');
+  await p.selectOption('[name=stage]','preview');
+  await p.click('[type=submit]');
+  assert.match(await p.locator('#error').innerText(),/原分支/);
+  p.once('dialog',dialog=>dialog.accept());
+  await p.click('#cancel');
+  assert.deepEqual(await exported(),task);
+
+  await load(p,body({...sample,stage:'archived'})); await p.click('#confirm');
+  await p.dragAndDrop('.card','[data-stage=doing]');
+  const plain=await exported();
+  assert.equal(plain.stage,'doing');
+  assert.equal(plain.history.at(-1).source,'manual');
+});
+
 test('manual rework on a single repo preserves its target and opaque binding but invalidates old release evidence',async t=>{
   const p=await open(t);
   const task={...sample,stage:'preview',repos:[boundRepo],history:logged};
@@ -223,8 +272,12 @@ test('manual multi-repo rework is prevented without losing checks, and changing 
   assert.equal(revised[1].identity,clone.identity);
   for (const identity of ['A'.repeat(64),'0'.repeat(63),'g'.repeat(64)]) {
     await load(p,body({...sample,repos:[{...boundRepo,identity}]}));
-    assert.equal(await p.innerText('#heading'),'未导入');
-    assert.match(await p.locator('#dialog').innerText(),/绑定格式不合法/);
+    // File reads are asynchronous: a closed dialog may still have the previous heading.
+    const rejection=p.locator('#dialog[open]').filter({hasText:'绑定格式不合法'});
+    await rejection.waitFor({state:'visible'});
+    assert.equal(await rejection.locator('#heading').innerText(),'未导入');
+    assert.equal(await rejection.locator('#confirm').count(),0);
     await p.click('#close');
   }
+  assert.deepEqual(JSON.parse((await download(p,'#export')).content).tasks[0].repos,revised);
 });

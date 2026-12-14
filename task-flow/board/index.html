@@ -780,8 +780,18 @@ function repoEditor(r={}) {
   });
   $('#repoFields').append(box);
 }
+function hasDeliveryRecord(task) {
+  if (!task.repos?.length) return false;
+  // A local delivery can be confirmed before a commit or CI run exists.
+  if (task.history?.some(e=>e.source==='tracker' && e.kind==='stage' && e.to==='archived')) return true;
+  return task.repos.some(repo=>repo.commit || repo.target || repo.url ||
+    (repo.ci && repo.ci!=='unknown') || (repo.mr && !['none','unknown'].includes(repo.mr)));
+}
 function updateTask(task,old) {
   if (live || invalidCache || (old && !data.tasks.includes(old))) throw new Error('看板已变化，未写入。请重新打开任务。');
+  // Check the saved card, not a form where the old evidence could have been removed.
+  if (old?.stage==='archived' && task.stage!=='archived' && hasDeliveryRecord(old))
+    throw new Error('这张卡有上次的交付记录，不能直接改阶段。继续同一需求，请让 AI 核对原分支后接着做；新需求请另建卡。');
   task.updatedAt=new Date().toISOString();
   const entries=[...(old?.history||[])];
   const rework=Boolean(old && ['preview','review'].includes(old.stage) && task.stage==='doing');
