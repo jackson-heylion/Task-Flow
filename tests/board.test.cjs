@@ -14,7 +14,7 @@ const file = pathToFileURL(path.join(root,'index.html')).href;
 const snapshot = (tasks = []) => ({version:1, tasks});
 const ticket = {id:'TEST-1', title:'测试空状态', stage:'doing'};
 let browser;
-before(async () => { browser = await chromium.launch(); });
+before(async () => { browser = await chromium.launch({executablePath:process.env.CHROMIUM_EXECUTABLE_PATH}); });
 after(async () => { await browser?.close(); });
 
 async function open(t, width=1366, url=file) {
@@ -271,4 +271,36 @@ test('revising a checked commit cannot retain its old green CI',async t=>{
   assert.equal(await p.inputValue('[name=ci]'),'unknown');
   await p.click('[type=submit]');
   assert.match(await p.innerText('.card'),/CI 未知/);
+});
+
+test('direct testing needs no MR; production review uses the same task and fresh checks',async t=>{
+  const p=await open(t,390);
+  const repo={name:'front',branch:'fix/TEST-1',target:'stg',commit:'abcd123',ci:'pass',mr:'none'};
+  await importData(p,snapshot([{...ticket,stage:'preview',repos:[repo]}]));
+  await p.tap('#confirm');
+  await p.tap('#attention');
+  assert.equal(await count(p),0);
+  await p.tap('#reset');
+  await p.tap('.card');
+  await p.tap('#edit');
+  assert.match(await p.innerText('#editor'),/直合提测/);
+  await p.fill('[name=target]','master');
+  assert.equal(await p.inputValue('[name=branch]'),repo.branch);
+  assert.equal(await p.inputValue('[name=ci]'),'unknown');
+  assert.equal(await p.inputValue('[name=commit]'),'');
+  assert.equal(await p.inputValue('[name=mr]'),'unknown');
+  await p.selectOption('[name=stage]','review');
+  await p.fill('[name=commit]',repo.commit);
+  await p.selectOption('[name=ci]','pass');
+  await p.selectOption('[name=mr]','open');
+  await p.fill('[name=url]','https://example.invalid/team/front/pull/42');
+  await p.tap('[type=submit]');
+  const ready=p.waitForEvent('download');
+  await p.tap('#export');
+  const download=await ready;
+  const data=JSON.parse(await fs.readFile(await download.path(),'utf8'));
+  assert.equal(data.version,1);
+  assert.equal(data.tasks.length,1);
+  assert.equal(data.tasks[0].stage,'review');
+  assert.deepEqual(data.tasks[0].repos,[{...repo,target:'master',mr:'open',url:'https://example.invalid/team/front/pull/42'}]);
 });

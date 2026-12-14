@@ -226,7 +226,7 @@ const icon = id => `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${icons
 const STAGE = {todo:'待开始',doing:'开发中',preview:'待验收',review:'审核中',archived:'已归档'};
 const TONE = {todo:'#667788',doing:'#5c5ac7',preview:'#2077b5',review:'#ad6b19',archived:'#17745a'};
 const CI = {unknown:'未知', idle:'未运行', queued:'排队中', running:'运行中',fail:'失败',pass:'通过'};
-const MR = {unknown:'未知',none:'未创建',draft:'草稿',open:'正式审核',merged:'已合并',closed:'已关闭未合并'};
+const MR = {unknown:'未知',none:'无 MR',draft:'草稿',open:'正式审核',merged:'已合并',closed:'已关闭未合并'};
 const ROLE = {product:'产品',dev:'研发',qa:'测试',reviewer:'审核人'};
 const MAX_BYTES = 2 * 1024 * 1024;
 const size = value => new TextEncoder().encode(value).length;
@@ -686,6 +686,7 @@ function edit(old=null,stage='todo') {
     <div class="pair">${input('owner','负责人',t.owner,48,'姓名或代号')}${select('role','下一步角色',{'':'待定',...ROLE},t.role)}</div>
     <label class="kv"><span>下一步 / 验收方法</span><textarea rows="2" maxlength="600" name="next" placeholder="谁，还要验证什么？">${esc(t.next)}</textarea></label>
     ${input('blocked','阻塞原因',t.blocked,400,'无阻塞时留空')}
+    <p class="sub">直合提测：目标填测试分支，没开 MR 就选「无 MR」，阶段选「待验收」。转生产时重新核对目标和检查。</p>
     <div class="kv" style="gap:12px" id="repoFields"></div>
     <button type="button" id="addRepo">${icon('plus')} 关联仓库</button>
     <small>跨仓任务分别记录分支、提交号和检查结果。变更版本后请重核 CI；不确定就选「未知」。</small>
@@ -763,7 +764,7 @@ async function loadFile(file) {
 }
 function help() {
   show('看板说明',`
-    <div class="kv"><b>跟进记录，不执行交付操作</b><p>一个任务一张卡，跨仓分别记录分支、目标、提交号及 MR。阶段是当前跟进位置，不等于仓库实况。归档不代表上线。</p></div>
+    <div class="kv"><b>跟进记录，不执行交付操作</b><p>一个任务一张卡，跨仓分别记录分支、目标、提交号及 MR。提测直合可跳过「审核中」。看板角色不代表合并权限。归档不代表上线。</p></div>
     <div class="kv"><b>本地与云效</b><p>本地任务靠唯一编号管理；云效任务关联已有工单。显示「仅关联」时尚未核实状态；有快照时以读取时间为准。看板只改本地交付记录，不会变更工单。刷新云端数据需由已授权的云效工具重新读取并导入。</p></div>
     <div class="kv"><b>哪些任务需要跟进？</b><p>未归档且有阻塞、CI 失败，或进入审核但尚未记录全部仓库 CI 通过和正式 / 已合并 MR。没有记录的检查不会算通过。</p></div>
     <div class="kv"><b>${live?'只读实时监看':'本机看板'}</b><p>${live?'只读取指定 JSON，每 2 秒检查一次。请在源文件更新记录。若文件无效，会保留最近一次成功的内容。':'点击任务编辑，或在桌面拖到另一栏。浏览器缓存不是永久存储。换设备或移动 HTML 前，点「导出」保存全部任务，再在新设备上导入。示例导出仅供学习，不可覆盖正式数据。'}</p></div>
