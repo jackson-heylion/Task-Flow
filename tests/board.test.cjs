@@ -96,6 +96,7 @@ test('new local task, edit, drag, reload, download and restore on another device
   await mobile.tap('.card');
   await mobile.tap('#edit');
   await mobile.selectOption('[name=stage]','preview');
+  await mobile.fill('[name=next]','打开样例页面，核对空状态');
   await mobile.tap('[type=submit]');
   assert.equal(await mobile.locator('[data-stage=preview] .card').count(),1);
 });

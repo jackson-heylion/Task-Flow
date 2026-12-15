@@ -121,6 +121,9 @@ body:has(dialog[open]){overflow:hidden}
 .log-list li::before{content:"";position:absolute;left:-5px;top:6px;width:8px;height:8px;border-radius:50%;background:var(--brand)}
 .log-meta{font-size:12px;color:var(--dim)}
 .log-stage,.log-evidence{font-size:13px;color:var(--dim)}
+.workFields{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:10px;margin:0;overflow-wrap:anywhere}
+.workFields dt{color:var(--dim);font-size:12px}.workFields dd{margin:2px 0 0;font-weight:600}
+.cloudWarning{display:block;color:#924414;margin-top:6px;font-size:13px}
 .mono{font:13px/1.7 ui-monospace,Menlo,monospace;overflow-wrap:anywhere}
 .err{color:var(--warn);font-size:13px;white-space:pre-line;overflow-wrap:anywhere}
 #toast{position:fixed;z-index:5;bottom:22px;left:50%;transform:translateX(-50%);background:#1b3331;color:white;font-size:14px;padding:11px 18px;border-radius:10px;box-shadow:0 3px 14px #16352c1c;max-width:92vw;width:max-content}
@@ -259,6 +262,16 @@ function privateHistory(value) {
     /(?:^|[^a-z0-9_])(?:Bearer\s+[-A-Za-z0-9._~+/]+=*|(?:sk|ghp|gho|glpat|xox[baprs])[-_][A-Za-z0-9_-]{8,})/i.test(value) ||
     /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}|-----BEGIN [A-Z ]+KEY-----/i.test(value);
 }
+const CLOUD_FIELDS={
+  type:'工作项类型',assignee:'云效负责人',parentId:'父项 ID',sprint:'迭代',sprintId:'迭代 ID',priority:'优先级',
+  system:'归属系统',source:'需求来源',leaderHours:'组长预计',personalHours:'个人预计',thirdPartyHours:'第三方预计',
+  estimatedHours:'标准预计',effortHours:'预计明细合计',actualHours:'实际工时',smokeRejected:'冒烟驳回',
+  actualStart:'实际开始时间',actualTest:'实际提测时间',severity:'严重程度'
+};
+function ticketMatches(y) {
+  const m=/^https:\/\/devops\.aliyun\.com\/projex\/(?:project\/([\w-]+)\/)?(?:req|task|bug)\/([\w-]+)$/.exec(y.url);
+  return Boolean(m && (!m[1] || m[1]===y.projectId) && (m[2]===y.workItemId || m[2]===y.serialNumber));
+}
 function validate(data) {
   function require(ok, error) { if (!ok) throw new Error(error); }
   function fields(o, allowed, name) {
@@ -297,16 +310,29 @@ function validate(data) {
     require(t.mode===undefined || t.mode==='local' || t.mode==='yunxiao',tag+'管理方式不合法');
     if (t.mode==='yunxiao') {
       const y=t.yunxiao;
-      fields(y,['organizationId','projectId','workItemId','url','status','readAt','serialNumber'],tag+'云效工单');
+      fields(y,['organizationId','projectId','workItemId','url','status','readAt','serialNumber','details','alerts'],tag+'云效工单');
       const identity=['organizationId','projectId','workItemId'].map(k=>{
         require(typeof y[k]==='string' && /^[A-Za-z0-9_-]{1,100}$/.test(y[k]),tag+'云效 ID 不完整或格式不符');
         return y[k];
       }).join('/');
       require(!links.has(identity),tag+'同一云效工单已经关联，不能重复添加');
       links.add(identity);
-      string(y.url,600,tag+'云效链接',true);
-      require(/^https:\/\/devops\.aliyun\.com\/[A-Za-z0-9_./~-]+$/.test(y.url) &&
-        y.url.split('/').slice(3).every(v=>v && v!=='.' && v!=='..'),tag+'请提供 devops.aliyun.com 的 HTTPS 工单直链，不带查询参数或片段');
+      if (y.url!==undefined) {
+        string(y.url,600,tag+'云效链接',true);
+        require(ticketMatches(y),tag+'请核对直链中的项目和工单，无法核实时可留空');
+      }
+      if (y.details!==undefined) {
+        fields(y.details,Object.keys(CLOUD_FIELDS),tag+'云效字段');
+        string(y.details.type,100,tag+'工作项类型',true);
+        for (const [key,value] of Object.entries(y.details)) {
+          if (key.endsWith('Hours')) require(typeof value==='number' && value>=0 && value<=Number.MAX_SAFE_INTEGER,tag+'工时无效');
+          else string(value,100,tag+CLOUD_FIELDS[key],true);
+        }
+      }
+      if (y.alerts!==undefined) {
+        require(y.details && Array.isArray(y.alerts) && y.alerts.length<=30,tag+'核对提示无效');
+        for (const v of y.alerts) string(v,160,tag+'核对提示',true);
+      }
       if (y.readAt!==undefined || y.status!==undefined) {
         require(utc(y.readAt),tag+'云效快照必须有有效的 UTC 读取时间');
         string(y.status,80,tag+'原始状态',true);
@@ -376,8 +402,9 @@ function ciOf(t) {
   if (!states.length) return 'unknown';
   return ['fail','unknown','idle','queued','running','pass'].find(key => states.includes(key));
 }
-const needs = t => t.stage!=='archived' && (Boolean(t.blocked?.trim()) ||
-  ciOf(t)==='fail' || (t.stage==='review' && (ciOf(t)!=='pass' || !t.repos?.every(r=>['open','merged'].includes(r.mr)))));
+const blocked = t => Boolean(t.blocked?.trim()) || ciOf(t)==='fail';
+const needs = t => blocked(t) || Boolean(t.yunxiao?.alerts?.length) ||
+  (t.stage==='review' && (ciOf(t)!=='pass' || !t.repos?.every(r=>['open','merged'].includes(r.mr))));
 const when = t => t.updatedAt ? Date.parse(t.updatedAt) : 0;
 const formatDate = t => t.updatedAt ? new Date(t.updatedAt).toLocaleString('zh-CN',{hour12:false}) : '更新时间未知';
 function relative(t) {
@@ -525,7 +552,7 @@ function provenance(t) {
 }
 function card(t) {
   const repos=t.repos||[];
-  const person=t.owner || ROLE[t.role] || '待指派';
+  const person=t.owner || ROLE[t.role] || (t.yunxiao?.details?.assignee ? '云效 · '+t.yunxiao.details.assignee : '待指派');
   const avatar={product:['#e3edff','#325b95'],dev:['#e7f3ed','#206148'],qa:['#fcead9','#8a4f25'],reviewer:['#f1e7fa','#644080']}[t.role]||['#e8edf1','#5e6e7a'];
   const blocker = t.blocked?.trim();
   const button=document.createElement('button');
@@ -540,6 +567,7 @@ function card(t) {
       ${needs(t)?`<span class="pill fail push" title="需要跟进">${icon('alert')}<span>跟进</span></span>`:''}
     </span>
     <span class="provenance">${provenance(t)}</span>
+    ${t.yunxiao?.alerts?.length?`<span class="cloudWarning truncate">需核对 ${t.yunxiao.alerts.length} 项 · ${esc(t.yunxiao.alerts[0])}</span>`:''}
     <span class="row foot">
      <span class="avatar" style="--avatar:${avatar[0]};--av-ink:${avatar[1]}">${esc(Array.from(person)[0])}</span>
      <span class="truncate">${esc(person)}${t.owner && t.role?' · '+ROLE[t.role]:''}</span>
@@ -604,7 +632,7 @@ function draw() {
     if ($('#mode').value && (t.mode || 'local')!==$('#mode').value) return false;
     if (stage && t.stage!==stage) return false;
     if (repo && !t.repos?.some(r=>r.name===repo)) return false;
-    return !term || [t.id,t.title,t.owner,t.yunxiao?.serialNumber,t.yunxiao?.workItemId,t.yunxiao?.status,ROLE[t.role],t.next,t.blocked,...(t.repos||[]).flatMap(r=>[r.name,r.branch,r.target,r.commit])].join(' ').toLowerCase().includes(term);
+    return !term || [t.id,t.title,t.owner,t.yunxiao?.serialNumber,t.yunxiao?.workItemId,t.yunxiao?.status,...Object.values(t.yunxiao?.details||{}),...(t.yunxiao?.alerts||[]),ROLE[t.role],t.next,t.blocked,...(t.repos||[]).flatMap(r=>[r.name,r.branch,r.target,r.commit])].join(' ').toLowerCase().includes(term);
   });
   const mode=$('#order').value;
   matches.sort((a,b)=> (mode==='id'?0:(mode==='oldest'?1:-1)*(when(a)-when(b))) || a.id.localeCompare(b.id,'zh-CN',{numeric:true}));
@@ -693,6 +721,17 @@ function downloadHistory(t) {
   setTimeout(()=>URL.revokeObjectURL(url),60000);
   toast('已请求导出本任务的 Markdown 日志');
 }
+function cloudDetails(y) {
+  const fields=Object.entries(y.details||{}).map(([key,value])=>
+    `<div><dt>${CLOUD_FIELDS[key]}</dt><dd>${esc(value)}${key.endsWith('Hours')?' 小时':''}</dd></div>`).join('');
+  const related=data.tasks.filter(t=>{
+    const r=t.yunxiao;
+    return r && r.organizationId===y.organizationId && r.projectId===y.projectId &&
+      (r.workItemId===y.details?.parentId || r.details?.parentId===y.workItemId);
+  }).map(t=>`<button class="bare" data-related="${esc(t.id)}">${t.yunxiao.workItemId===y.details?.parentId?'父项':'子项'} · ${esc(t.id)} ↗</button>`).join('');
+  return (fields?`<dl class="workFields">${fields}</dl>`:'')+(related?`<div class="row wrap">${related}</div>`:'')+
+    (y.alerts?.length?`<div class="message"><b>需核对</b><ul>${y.alerts.map(v=>`<li>${esc(v)}</li>`).join('')}</ul></div>`:'');
+}
 function detail(t) {
   const keepLogOpen=selectedDetail===t.id && Boolean($('#flowLog')?.open);
   const savedScroll=keepLogOpen?modal.scrollTop:0;
@@ -712,7 +751,8 @@ function detail(t) {
       <b>云效 · ${esc(y.serialNumber || t.id)} · ${esc(y.status || '仅关联，状态未核实')}</b>
       <span class="sub">${y.readAt?'快照读取于 '+esc(new Date(y.readAt).toLocaleString('zh-CN')):'未接入云效数据'}，非云端实时状态</span>
       <span class="mono">组织：${esc(y.organizationId)}<br>项目：${esc(y.projectId)}<br>工作项：${esc(y.workItemId)}</span>
-      ${data.sample?'示例工单，不连接云效':`<a target="_blank" rel="noopener noreferrer" href="${esc(y.url)}">打开云效工单 ↗ · devops.aliyun.com</a>`}
+      ${cloudDetails(y)}
+      ${data.sample?'示例工单，不连接云效':!y.url?'未提供已核实的直链，可按工作项 ID 查询':`<a target="_blank" rel="noopener noreferrer" href="${esc(y.url)}">打开云效工单 ↗ · devops.aliyun.com</a>`}
     </div>`:'<b>本地管理</b>'}
     <b>本地交付记录</b>
     <p class="sub">${STAGE[t.stage]}　·　${esc(t.owner || '待指派')}　·　${ROLE[t.role] || '角色未定'}</p>
@@ -724,6 +764,9 @@ function detail(t) {
     <p class="sub">记录时间：${esc(formatDate(t))}<br>${data.sample?'示例数据。':live?'来自本机文件，只读。':'来自本机记录。'}阶段不代表已通过审核或发布。打开外部链接前请核对域名。</p>`,
     editable()?'<button id="edit" class="primary">编辑任务</button>':'');
   selectedDetail=t.id;
+  for (const button of modal.querySelectorAll('[data-related]')) {
+    button.onclick=()=>detail(data.tasks.find(entry=>entry.id===button.dataset.related));
+  }
   $('#exportHistory').onclick=()=>downloadHistory(t);
   if (keepLogOpen) {
     if (logFocus) $(logFocus).focus({preventScroll:true});
@@ -792,6 +835,12 @@ function updateTask(task,old) {
   // Check the saved card, not a form where the old evidence could have been removed.
   if (old?.stage==='archived' && task.stage!=='archived' && hasDeliveryRecord(old))
     throw new Error('这张卡有上次的交付记录，不能直接改阶段。继续同一需求，请让 AI 核对原分支后接着做；新需求请另建卡。');
+  if (old?.stage!==task.stage && ['preview','archived'].includes(task.stage)) {
+    if (blocked(task)) throw new Error('仍有阻塞或 CI 失败，请核实并更新结果后再交付。');
+    if (!task.next?.trim()) throw new Error('请在编辑中填写验收步骤或交付回执。');
+    if (task.stage==='archived' && !confirm('确认已完成约定交付并归档？归档不代表上线，也不会关闭云效工单。'))
+      throw new Error('已取消归档');
+  }
   task.updatedAt=new Date().toISOString();
   const entries=[...(old?.history||[])];
   const rework=Boolean(old && ['preview','review'].includes(old.stage) && task.stage==='doing');
@@ -839,7 +888,7 @@ function edit(old=null,stage='todo') {
       <p class="sub">${y?.readAt?'已载入工单快照，标题和云效信息须通过刷新快照更新。':'仅关联已有工单，不读取或写入云端。请先核准 ID，保存后不能换绑。'}</p>
       <div class="pair">${input('organizationId','组织 ID *',y?.organizationId,100)}${input('projectId','项目 ID *',y?.projectId,100)}</div>
       ${input('workItemId','工作项 ID *（不是显示编号）',y?.workItemId,100)}
-      ${input('ticketUrl','云效工单直链 *',y?.url,600,'https://devops.aliyun.com/…')}
+      ${input('ticketUrl','云效工单直链（可选）',y?.url,600,'https://devops.aliyun.com/…')}
     </div>
     <div class="pair">${input('id','任务编号 *',t.id,64,'如 SHOP-42',true)}${select('stage','跟进阶段',STAGE,t.stage)}</div>
     ${input('title','任务标题 *',t.title,160,'用一句话说明用户能看到的变化',true)}
@@ -859,7 +908,7 @@ function edit(old=null,stage='todo') {
     const cloud=mode.value==='yunxiao';
     $('#cloudFields').hidden=!cloud;
     for (const input of $('#cloudFields').querySelectorAll('input')) {
-      input.required=cloud; input.readOnly=Boolean(old);
+      input.required=cloud && input.name!=='ticketUrl'; input.readOnly=Boolean(old);
     }
   }
   mode.onchange=updateMode; updateMode();
@@ -887,7 +936,8 @@ function edit(old=null,stage='todo') {
     const entry=read(form,['id','title','stage','owner','role','next','blocked']);
     entry.mode=mode.value;
     if(entry.mode==='yunxiao') {
-      entry.yunxiao=y || {...read(form,['organizationId','projectId','workItemId']),url:form.elements.ticketUrl.value.trim()};
+      entry.yunxiao=y || read(form,['organizationId','projectId','workItemId']);
+      if (!y && form.elements.ticketUrl.value.trim()) entry.yunxiao.url=form.elements.ticketUrl.value.trim();
     }
     entry.repos=[...$('#repoFields').children].map(box=>{
       const repo=read(box,['name','branch','target','ci','mr','url','commit']);
@@ -931,7 +981,7 @@ function help() {
   show('看板说明',`
     <div class="kv"><b>跟进记录，不执行交付操作</b><p>一个任务一张卡，每个仓库分别记录分支、目标、提交号和合并申请（MR）。提测直合可跳过「审核中」。看板角色不代表合并权限。归档不代表上线。</p></div>
     <div class="kv"><b>本地与云效</b><p>本地任务靠唯一编号管理；云效任务关联已有工单。显示「仅关联」时尚未核实状态；有快照时以读取时间为准。看板只改本地交付记录，不会变更工单。刷新云端数据需由已授权的云效工具重新读取并导入。</p></div>
-    <div class="kv"><b>哪些任务需要跟进？</b><p>未归档的任务里，有阻塞或自动检查（CI）失败的需要跟进。进入审核后，每个仓库都要通过检查，并已正式提审或合并。没有记录的检查不算通过。</p></div>
+    <div class="kv"><b>哪些任务需要跟进？</b><p>有阻塞、自动检查（CI）失败或云效核对提示的任务需要跟进，归档后也会显示。进入审核后，每个仓库都要通过检查，并已正式提审或合并。没有记录的检查不算通过。</p></div>
     <div class="kv"><b>${live?'只读实时监看':'本机看板'}</b><p>${live?'只读取指定 JSON，每 2 秒检查一次。请在源文件更新记录。若文件无效，会保留最近一次成功的内容。':'点击任务编辑，或在桌面拖到另一栏。浏览器缓存不是永久存储。换设备或移动 HTML 前，点「导出」保存全部任务，再在新设备上导入。示例导出仅供学习，不可覆盖正式数据。'}</p></div>
     <div class="kv"><b>看流程、导出复盘</b><p>打开任务，再展开「流程日志」。可把这条任务的流程导出为 Markdown，不包含任务原备注或云效链接。旧数据没日志时可正常打开；已有日志请用新版看板编辑。</p></div>
     <p class="sub">不会自动连接 GitHub、GitLab 或云效。不记录口令、令牌、内部日志。备份是明文文件，请妥善保管。</p>`);

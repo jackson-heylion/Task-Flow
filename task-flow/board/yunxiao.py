@@ -5,8 +5,11 @@ No network access and no credentials. The input contract is in README.md.
 
 import argparse
 import json
+import math
 import re
 import stat
+from dataclasses import dataclass, fields as model_fields
+from typing import Optional
 from datetime import datetime
 from pathlib import Path
 
@@ -28,6 +31,63 @@ def timestamp(value):
 
 def key(source):
     return tuple(identity(source.get(k)) for k in ("organizationId", "projectId", "workItemId"))
+
+
+@dataclass(frozen=True)
+class WorkFields:
+    """已脱敏的云效字段。缺项表示本次未取得该值。"""
+    type: str  # 工作项类型
+    assignee: Optional[str] = None  # 云效负责人代号，与本地跟进人独立
+    parentId: Optional[str] = None  # 父项内部 ID
+    sprint: Optional[str] = None  # 迭代名
+    sprintId: Optional[str] = None  # 迭代内部 ID
+    priority: Optional[str] = None  # 优先级
+    system: Optional[str] = None  # 需求归属系统
+    source: Optional[str] = None  # 需求来源
+    leaderHours: Optional[float] = None  # 组长预计小时
+    personalHours: Optional[float] = None  # 个人预计小时
+    thirdPartyHours: Optional[float] = None  # 第三方预计小时
+    estimatedHours: Optional[float] = None  # 标准预计小时
+    effortHours: Optional[float] = None  # 已回读的标准预计明细合计小时
+    actualHours: Optional[float] = None  # 实际投入小时
+    smokeRejected: Optional[str] = None  # 冒烟驳回
+    actualStart: Optional[str] = None  # 实际开始时间
+    actualTest: Optional[str] = None  # 实际提测时间
+    severity: Optional[str] = None  # 缺陷严重程度
+
+
+def work_fields(raw):
+    fields(raw, " ".join(f.name for f in model_fields(WorkFields)))
+    text(raw.get("type"), 100)
+    for name, value in raw.items():
+        if name.endswith("Hours"):
+            require(type(value) in (int, float) and 0 <= value <= 9007199254740991 and math.isfinite(value),
+                    "工时须为非负数")
+        elif name in ("parentId", "sprintId"):
+            require(identity(value) != "EMPTY_VALUE", "空 ID 请省略")
+        else:
+            text(value, 100)
+    return WorkFields(**raw)
+
+
+def ticket_matches(url, source):
+    link = re.fullmatch(r"https://devops\.aliyun\.com/projex/(?:project/([\w-]+)/)?(?:req|task|bug)/([\w-]+)",
+                        text(url, 600), re.ASCII)
+    return bool(link and link[1] in (None, source["projectId"])
+                and link[2] in (source["workItemId"], source.get("serialNumber")))
+
+
+def validate_source(source):
+    fields(source, "organizationId projectId workItemId url status readAt serialNumber details alerts")
+    ref = key(source)
+    if "details" in source:
+        work_fields(source["details"])
+    if "alerts" in source:
+        require("details" in source and isinstance(source["alerts"], list) and len(source["alerts"]) <= 30,
+                "核对提示无效")
+        for alert in source["alerts"]:
+            text(alert, 160)
+    return ref
 
 
 def merge(board, feed):
@@ -53,26 +113,26 @@ def merge(board, feed):
             continue
         require(t["mode"] == "yunxiao" and isinstance(t.get("yunxiao"), dict), "unknown mode")
         source = t["yunxiao"]
-        fields(source, "organizationId projectId workItemId url status readAt serialNumber")
-        ref = key(source)
+        ref = validate_source(source)
         require(ref not in linked, "duplicate Yunxiao identity")
         linked[ref] = i
 
     for item in feed["items"]:
-        fields(item, "id subject serialNumber space status url deliveryId")
+        fields(item, "id subject serialNumber space status url deliveryId details alerts")
         fields(item.get("space"), "id")
         fields(item.get("status"), "name")
         require(identity(item["space"].get("id")) == project, "work item belongs to a different project")
-        url = text(item.get("url"), 600)
-        require(re.fullmatch(r"https://devops\.aliyun\.com/[A-Za-z0-9_./~-]+", url)
-                and not any(v in ("", ".", "..") for v in url.split("/")[3:]),
-                "expected a direct devops.aliyun.com work item URL (no credentials/query)")
         source = {
             "organizationId": org, "projectId": project, "workItemId": identity(item.get("id")),
-            "serialNumber": text(item.get("serialNumber"), 64), "url": url,
+            "serialNumber": text(item.get("serialNumber"), 64),
             "status": text(item["status"].get("name"), 80), "readAt": feed["readAt"],
         }
-        ref = key(source)
+        for name in ("details", "alerts", "url"):
+            if name in item:
+                source[name] = item[name]
+        ref = validate_source(source)
+        if "url" in source:
+            require(ticket_matches(source["url"], source), "请核对云效直链的项目和工单，无法核实时省略 url")
         require(ref not in seen, "duplicate work item in read")
         seen.add(ref)
         title = text(item.get("subject"), 160)
@@ -82,6 +142,10 @@ def merge(board, feed):
             require("deliveryId" not in item or item["deliveryId"] == old["id"],
                     "delivery ID mismatch for existing link")
             previous = old["yunxiao"]
+            if "url" not in source and previous.get("url") and ticket_matches(previous["url"], source):
+                source["url"] = previous["url"]
+            require("details" not in previous or "details" in source,
+                    "已有字段核对记录，请用完整快照刷新，避免丢失核对结果")
             if "readAt" in previous:
                 prior = timestamp(previous["readAt"])
                 require(prior < read_at or (prior == read_at and previous == source and old["title"] == title),
@@ -89,7 +153,8 @@ def merge(board, feed):
             # The project may use arbitrary workflow names. Preserve local delivery
             # phase, notes, repository links and verification even after a new read.
             tasks[index] = {**old, "title": title, "yunxiao": source}
-            if title != old["title"] or previous.get("status") != source["status"]:
+            if title != old["title"] or any(previous.get(k) != source.get(k)
+                                            for k in ("status", "details", "alerts", "url")):
                 tasks[index]["updatedAt"] = feed["readAt"]
         else:
             name = text(item.get("deliveryId", source["serialNumber"]), 64)

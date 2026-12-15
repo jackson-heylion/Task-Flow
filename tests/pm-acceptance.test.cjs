@@ -95,7 +95,8 @@ test('B04 320/390 手机切本地和云效、按阶段筛选、看详情和编�
 test('B05 跨仓有一处未通过，产品在「需跟进」能找到，不能被别仓的通过掩盖',async t=>{
  const p=await open(t);const both={...old,stage:'review',repos:[{...old.repos[0],mr:'open'},{name:'demo-ui',ci:'fail',mr:'open'}]};
  await upload(p,blank(both,{...cloud,stage:'archived',blocked:'已归档'}));await p.click('#attention');
- assert.equal(await p.locator('.card').count(),1);assert.match(await p.innerText('.card'),/失败/);
+ assert.equal(await p.locator('.card').count(),2);assert.match(await p.innerText('[data-id="DMS-1"]'),/失败/);
+ assert.equal(await p.locator('[data-id="PM-2"]').count(),1);
  await p.selectOption('#repo','demo-ui');await p.fill('#q','task/DMS-1');await p.click('.card');
  assert.match(await p.innerText('#dialog'),/demo-room/);assert.match(await p.innerText('#dialog'),/demo-ui/);
 });

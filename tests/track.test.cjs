@@ -117,7 +117,7 @@ test('defaults to a private board, honors a selected file and never writes into 
 });
 
 test('cloud identity stays distinct; linked card can be updated without changing cloud snapshot', t => {
-  const {run,write,card} = setup(t);
+  const {run,write,card,args} = setup(t);
   const link={
     organizationId:'demo-org', projectId:'demo-project', workItemId:'demo-item',
     url:'https://devops.aliyun.com/projex/demo-project/req/demo-item',
@@ -126,7 +126,8 @@ test('cloud identity stays distinct; linked card can be updated without changing
   write({version:1,tasks:[{id:'DEMO-42',title:'已关联示例',mode:'yunxiao',yunxiao:link,stage:'todo'}]});
   assert.equal(run('update','--id','DEMO-42','--next','不应被写入').status,2);
   assert.equal(run('update','--id','DEMO-42','--yunxiao','demo-org/wrong/demo-item','--next','不应被写入').status,2);
-  assert.equal(run('update','--id','DEMO-42','--yunxiao','demo-org/demo-project/demo-item','--stage','doing','--next','从真实记录接手').status,0);
+  assert.equal(run('update','--id','DEMO-42','--yunxiao','demo-org/demo-project/demo-item','--stage','doing','--next','从真实记录接手').status,2);
+  assert.equal(run('update',...args,'--yunxiao','demo-org/demo-project/demo-item','--stage','doing','--next','从真实记录接手').status,0);
   assert.equal(card().stage,'doing');
   assert.deepEqual(card().yunxiao,link);
   assert.equal(card().title,'已关联示例');
@@ -229,7 +230,7 @@ test('log import guards time ordering, invalid transition and hidden line breaks
 test('refreshing a verified cloud snapshot preserves the local flow history', t => {
   const {env,home,board,write,card} = setup(t);
   const y={organizationId:'demo-org',projectId:'demo-project',workItemId:'demo-item',
-    url:'https://devops.aliyun.com/projex/demo-project/req/demo-item',
+    url:'https://devops.aliyun.com/projex/project/demo-project/req/demo-item',
     serialNumber:'DEMO-42',status:'原状态',readAt:'2026-01-01T00:00:00Z'};
   const history=[{at:'2026-01-01T01:00:00Z',kind:'check',source:'manual',summary:'旧本地测试',evidence:'合成数据'}];
   write({version:1,tasks:[{id:'DEMO-42',title:'原名称',stage:'doing',mode:'yunxiao',yunxiao:y,history}]});

@@ -12,7 +12,7 @@ from pathlib import Path
 from history import MANUAL_KINDS, log_event, validate_history
 from store import exclusive_writer, fields, require, text, write_board
 from watch import snapshot
-from yunxiao import key
+from yunxiao import key, validate_source
 
 STAGES = {
     "todo": "待开始", "doing": "开发中", "preview": "待验收",
@@ -73,8 +73,7 @@ def read_board(path):
         names.add(name)
         if mode == "yunxiao":
             source = entry["yunxiao"]
-            fields(source, "organizationId projectId workItemId url status readAt serialNumber")
-            ref = key(source)
+            ref = validate_source(source)
             require(ref not in linked, "同一云效工单重复登记")
             linked.add(ref)
         repos = entry.get("repos", [])
@@ -153,10 +152,38 @@ def run(args):
             task["repos"] = repos
         if previous is None:
             trimmed |= log_event(task, "start", "核对实际任务分支后登记看板", evidence="读取指定工作区的 Git 分支")
+        if args.action == "start" and task["stage"] == "todo":
+            task["stage"] = "doing"
+            trimmed |= log_event(task, "stage", "核实任务分支后开工", transition=("todo", "doing"))
         if args.action == "record":
             trimmed |= log_event(task, args.kind, args.summary, source="manual", evidence=args.evidence)
         if args.action == "update":
             prior_stage = task["stage"]
+            if any((args.target, args.commit, args.ci, args.mr, args.mr_url)):
+                require(repo_index is not None and args.stage != "doing" and prior_stage != "archived",
+                        "记录交付信息须指定原工作区，不能与返工或恢复同时执行")
+                repo = dict(task["repos"][repo_index])
+                if args.target and args.target != repo.get("target"):
+                    repo = {k: v for k, v in repo.items() if k not in ("commit", "ci", "mr", "url")}
+                    repo["target"] = text(args.target, 160)
+                if args.commit:
+                    require(re.fullmatch(r"[a-fA-F0-9]{7,64}", args.commit), "请指定实际提交号")
+                    if args.commit != repo.get("commit"):
+                        repo.pop("ci", None)
+                    repo["commit"] = args.commit
+                if args.ci:
+                    require(args.commit or args.ci in ("idle", "unknown"), "请明确检查对应的 --commit")
+                    repo["ci"] = args.ci
+                if args.mr:
+                    repo["mr"] = args.mr
+                    if args.mr == "none":
+                        repo.pop("url", None)
+                if args.mr_url:
+                    require(repo.get("mr") != "none" and
+                            re.fullmatch(r"https://[a-zA-Z0-9.-]+(?::[0-9]{1,5})?/[^\s\\?#@]+", text(args.mr_url, 600)),
+                            "请提供不含凭据和查询参数的 HTTPS 审核链接")
+                    repo["url"] = args.mr_url
+                task["repos"][repo_index] = repo
             if args.stage:
                 require(args.next, "切换阶段须填写下一步或交付回执")
                 resume = prior_stage == "archived" and args.stage == "doing" and args.resume_delivery
@@ -165,6 +192,12 @@ def run(args):
                 if args.resume_delivery:
                     require(resume and repo_index is not None,
                             "仅在原工作区对已归档的同一任务恢复下一回合交付")
+                if args.stage in ("preview", "archived"):
+                    blocked = task.get("blocked") if args.blocked is None else args.blocked
+                    require(not blocked and not any(r.get("ci") == "fail" for r in task.get("repos", [])),
+                            "仍有阻塞或 CI 失败，请核实并更新结果后再交付")
+                if args.stage == "review":
+                    require(repo_index is not None, "登记审核须指定实际任务工作区")
                 if args.stage == "preview":
                     require(repo_index is not None and args.trial_ready
                             and all(r.get("branch") for r in task["repos"]),
@@ -173,8 +206,8 @@ def run(args):
                     require(args.delivery_confirmed,
                             "仅当约定交付已确认完成，才用 --delivery-confirmed；自测通过或等人确认不算")
                 if args.stage == "doing":
-                    require(repo_index is not None or task["stage"] not in ("preview", "review"),
-                            "退回开发请指定受影响的实际工作区")
+                    require(repo_index is not None or task["stage"] == "doing",
+                            "开工或退回开发请指定受影响的实际工作区")
                     if repo_index is not None:
                         repo = task["repos"][repo_index]
                         old_fields = {"commit", "ci", "mr", "url"}
@@ -198,6 +231,7 @@ def run(args):
                     summary, receipt = {
                         "doing": ("任务开始执行", None),
                         "preview": ("已提供可试方式，等待验收", "执行者已核对，不代表用户验收通过"),
+                        "review": ("登记审核进度", "仅记录本地阶段，不代发合并申请"),
                         "archived": ("本次约定的交付范围已确认完成", "执行者已登记交付回执，不代表上线"),
                     }[args.stage]
                     if resume:
@@ -234,6 +268,13 @@ def run(args):
 
 def describe(path, task, result="已登记"):
     line = f"{result}：{task['id']} · {STAGES[task['stage']]} · {path}"
+    if task.get("yunxiao"):
+        cloud = task["yunxiao"]
+        line += f'\n云效：{cloud.get("status", "仅关联")} · {cloud.get("readAt", "未刷新")}'
+        if cloud.get("details"):
+            line += "\n" + " ".join(f"{k}={v}" for k, v in cloud["details"].items())
+        if cloud.get("alerts"):
+            line += "\n需核对：" + "、".join(cloud["alerts"])
     if task.get("next"):
         line += f"\n下一步 / 交接：{task['next']}"
     if task.get("blocked"):
@@ -261,7 +302,12 @@ def main():
             cmd.add_argument("--summary", required=True, help="仅记已核对的脱敏事实；按补录时间，不伪造发生时间")
             cmd.add_argument("--evidence", help="脱敏、可复核的依据说明，不附链接或原始日志")
         if action == "update":
-            cmd.add_argument("--stage", choices=("doing", "preview", "archived"))
+            cmd.add_argument("--stage", choices=("doing", "preview", "review", "archived"))
+            cmd.add_argument("--target", help="当前仓库的交付目标分支")
+            cmd.add_argument("--commit", help="本次核实的提交号")
+            cmd.add_argument("--ci", choices=("unknown", "idle", "queued", "running", "fail", "pass"))
+            cmd.add_argument("--mr", choices=("unknown", "none", "draft", "open", "merged", "closed"))
+            cmd.add_argument("--mr-url", help="已核实的审核链接")
             cmd.add_argument("--resume-delivery", action="store_true",
                              help="已另获授权，继续旧卡同一范围未结束的后续交付；不代表提测或上线")
             checks = cmd.add_mutually_exclusive_group()

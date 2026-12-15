@@ -60,7 +60,7 @@ test('390px: focus the task log, read, then export only its chronological safete
     ...sample,
     mode:'yunxiao',
     yunxiao:{organizationId:'fixture-org',projectId:'fixture-proj',workItemId:'fixture-17',
-      url:'https://devops.aliyun.com/projex/example-fixture/req/fixture-17'},
+      url:'https://devops.aliyun.com/projex/project/fixture-proj/req/fixture-17'},
     next:'不要带出我的私人备注：/tmp/private-fixture/限内部业务条目',
     owner:'内部经办人',
     repos:[{name:'private-fixture-repo',branch:'feat/private-fixture'}],
@@ -104,11 +104,15 @@ test('old version-1 payload has an empty state; saves retain existing logs and r
   assert.deepEqual(data.tasks[0].history,logged);
   await p.click('.card'); await p.click('#edit');
   await p.fill('[name=blocked]','不得进流程日志的原始阻塞句');
+  await p.click('[type=submit]');
+  await p.click('.card'); await p.click('#edit');
+  await p.fill('[name=blocked]','');
+  await p.fill('[name=next]','合成页面已可试，等待验收');
   await p.selectOption('[name=stage]','preview');
   await p.click('[type=submit]');
   await p.reload();
   await p.click('.card'); await p.click('#flowLog summary');
-  assert.equal(await p.locator('.log-list li').count(),5);
+  assert.equal(await p.locator('.log-list li').count(),6);
   const md=await download(p,'#exportHistory');
   assert.match(md.content,/阶段：开发中 → 待验收/);
   assert.match(md.content,/在本机看板标记为受阻/);
