@@ -39,7 +39,7 @@ class WorkFields:
     type: str  # 工作项类型
     assignee: Optional[str] = None  # 云效负责人代号，与本地跟进人独立
     parentId: Optional[str] = None  # 父项内部 ID
-    sprint: Optional[str] = None  # 迭代名
+    sprint: Optional[str] = None  # 迭代名；只在字段显式为 null 时表示确认未排
     sprintId: Optional[str] = None  # 迭代内部 ID
     priority: Optional[str] = None  # 优先级
     system: Optional[str] = None  # 需求归属系统
@@ -59,15 +59,34 @@ class WorkFields:
 def work_fields(raw):
     fields(raw, " ".join(f.name for f in model_fields(WorkFields)))
     text(raw.get("type"), 100)
+    require("sprint" not in raw or raw["sprint"] is not None or "sprintId" not in raw,
+            "确认未排迭代不能同时提供迭代 ID")
     for name, value in raw.items():
         if name.endswith("Hours"):
             require(type(value) in (int, float) and 0 <= value <= 9007199254740991 and math.isfinite(value),
                     "工时须为非负数")
+        elif name == "sprint" and value is None:
+            continue
         elif name in ("parentId", "sprintId"):
             require(identity(value) != "EMPTY_VALUE", "空 ID 请省略")
         else:
             text(value, 100)
     return WorkFields(**raw)
+
+
+def sprint_projection(raw):
+    """Only the native top-level sprint object can be normalized here."""
+    if raw is None:
+        return {"sprint": None}
+    fields(raw, "id name")
+    result = {}
+    for source, target in (("id", "sprintId"), ("name", "sprint")):
+        value = raw.get(source)
+        if value is not None:
+            require(isinstance(value, str), "invalid native sprint value")
+            if value.strip() and value.strip() != "EMPTY_VALUE":
+                result[target] = value.strip()
+    return result
 
 
 def ticket_matches(url, source):
@@ -118,7 +137,7 @@ def merge(board, feed):
         linked[ref] = i
 
     for item in feed["items"]:
-        fields(item, "id subject serialNumber space status url deliveryId details alerts")
+        fields(item, "id subject serialNumber space status url deliveryId details alerts sprint")
         fields(item.get("space"), "id")
         fields(item.get("status"), "name")
         require(identity(item["space"].get("id")) == project, "work item belongs to a different project")
@@ -130,6 +149,11 @@ def merge(board, feed):
         for name in ("details", "alerts", "url"):
             if name in item:
                 source[name] = item[name]
+        if "sprint" in item:
+            details = item.get("details")
+            require(isinstance(details, dict) and not {"sprint", "sprintId"} & details.keys(),
+                    "原生迭代投影需要 details.type，且不能与已有迭代字段并填")
+            source["details"] = {**details, **sprint_projection(item["sprint"])}
         ref = validate_source(source)
         if "url" in source:
             require(ticket_matches(source["url"], source), "请核对云效直链的项目和工单，无法核实时省略 url")

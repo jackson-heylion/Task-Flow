@@ -56,6 +56,8 @@ nav{min-height:68px}
 .search svg{position:absolute;left:12px;color:var(--muted)}
 .search input{width:clamp(200px,19vw,300px);padding-left:37px}
 #repo{max-width:210px}
+#sprintFilter{max-width:min(100%,325px);min-width:0}
+#sprintScope{margin:-9px 0 15px;overflow-wrap:anywhere}
 #reset{padding:4px 6px}
 .message{padding:12px 15px;border-radius:11px;background:#ffefdf;color:#844519;margin:14px 0}
 #lanes{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:14px;align-items:stretch}
@@ -77,7 +79,9 @@ nav{min-height:68px}
 .sourceLabel{display:inline-flex;align-items:center;gap:4px;max-width:100%;min-width:0;font-size:12px;color:var(--dim)}
 .sourceLabel.cloud{color:#145e9a}
 .sourceLabel svg{width:14px;height:14px}
-.provenance{margin-top:12px;display:flex;align-items:center;gap:6px;min-width:0}
+.provenance{margin-top:12px;display:flex;align-items:center;gap:6px;min-width:0;flex-wrap:wrap}
+.iteration{font-size:12px;color:var(--brand);max-width:100%;overflow-wrap:anywhere}
+.iteration.stale{color:#844519}
 .card .title{display:block;font-size:15px;line-height:1.55;font-weight:640;margin:10px 0 9px}
 .pill,.check{display:inline-flex;align-items:center;gap:5px;padding:3px 7px;color:var(--dim);border-radius:6px;background:#f0f3f5;font-size:12px;min-width:0;max-width:100%;line-height:1.55}
 .check{font-weight:520;padding:2px 6px;font-size:11.5px;white-space:nowrap;flex:none}
@@ -153,6 +157,8 @@ body:has(dialog[open]){overflow:hidden}
  .switch{grid-row:2;grid-column:1/4;justify-content:stretch}
  .switch button{flex:1;font-size:14px}
  #repo,#mobileStage,#order{display:block;max-width:100%;width:100%;padding-left:5px;font-size:13px}
+ #sprintFilter{grid-column:1/4;max-width:100%;width:100%;font-size:13px}
+ #sprintScope{margin:-2px 0 12px}
  #reset{grid-column:1/4;min-height:31px}
  #lanes{display:block}.lane{min-height:0;background:transparent;border:none;padding:0 0 8px}
  .lanehead{padding:10px 2px}.time{display:inline}
@@ -201,8 +207,10 @@ body:has(dialog[open]){overflow:hidden}
   <select id="repo" aria-label="按仓库筛选"><option value="">全部仓库</option></select>
   <select id="mobileStage" aria-label="按阶段筛选"><option value="">全部阶段</option></select>
   <select id="order" aria-label="排序"><option value="recent">最近更新</option><option value="oldest">最久未动</option><option value="id">任务编号</option></select>
+  <select id="sprintFilter" aria-label="按云效迭代筛选" hidden></select>
   <button id="reset" class="bare" hidden>清除筛选</button>
  </div>
+ <p id="sprintScope" class="sub" aria-live="polite" hidden></p>
  <div id="outsideFilter" class="message row wrap" role="status" hidden>
   <span>已保存。该任务不符合当前筛选条件。</span>
   <button type="button" class="push">查看任务</button>
@@ -324,9 +332,11 @@ function validate(data) {
       if (y.details!==undefined) {
         fields(y.details,Object.keys(CLOUD_FIELDS),tag+'云效字段');
         string(y.details.type,100,tag+'工作项类型',true);
+        require(y.details.sprint!==null || !has(y.details,'sprintId'),tag+'确认未排迭代不能同时提供迭代 ID');
         for (const [key,value] of Object.entries(y.details)) {
           if (key.endsWith('Hours')) require(typeof value==='number' && value>=0 && value<=Number.MAX_SAFE_INTEGER,tag+'工时无效');
-          else string(value,100,tag+CLOUD_FIELDS[key],true);
+          else if (key==='sprintId') require(typeof value==='string' && /^[A-Za-z0-9_-]{1,100}$/.test(value) && value!=='EMPTY_VALUE',tag+'迭代 ID 无效');
+          else if (key!=='sprint' || value!==null) string(value,100,tag+CLOUD_FIELDS[key],true);
         }
       }
       if (y.alerts!==undefined) {
@@ -440,6 +450,9 @@ function demo() {
       url:'https://devops.aliyun.com/projex/project/demo-project/req/demo-'+t.id,
       status:{doing:'处理中',preview:'测试中',review:'待审核'}[t.stage],readAt:t.updatedAt,serialNumber:t.id};
   }
+  tasks[2].yunxiao.details={type:'需求',sprint:'十二月第 2 迭代',sprintId:'demo-sprint-2'};
+  tasks[4].yunxiao.details={type:'需求',sprint:'十二月第 2 迭代',sprintId:'demo-sprint-2'};
+  tasks[6].yunxiao.details={type:'缺陷',sprint:null};
   return {version:1,sample:true,tasks};
 }
 
@@ -550,6 +563,64 @@ function provenance(t) {
   const label=t.yunxiao.status || '仅关联';
   return `<span class="sourceLabel cloud" title="云效工单 · ${esc(label)}">${icon('cloud')}<span class="truncate">${t.yunxiao.readAt?'云效快照':'云效'} · ${esc(label)}</span></span>`;
 }
+const SPRINT_AGE = 24 * 60 * 60 * 1000;
+const sourceDate = stamp => new Date(stamp).toLocaleString('zh-CN',{hour12:false});
+const staleSprint = y => Boolean(y.readAt && Date.now()-Date.parse(y.readAt)>=SPRINT_AGE);
+function iterationState(y) {
+  if (!y) return {key:''};
+  const d=y.details||{};
+  if (!y.readAt) return {key:'unknown',label:'迭代未核实'};
+  if (d.sprintId) return {key:[y.organizationId,y.projectId,d.sprintId].join('/'),label:d.sprint?'迭代：'+d.sprint:'迭代 ID：'+d.sprintId};
+  if (d.sprint===null) return {key:'unassigned',label:'未排迭代'};
+  return {key:'unknown',label:d.sprint?'迭代：'+d.sprint+'（ID 未核实）':'迭代未核实'};
+}
+function iterationTag(y) {
+  const label=iterationState(y).label;
+  const stale=staleSprint(y);
+  return `<span class="iteration${stale?' stale':''}" title="${esc(y.readAt?'云效读取于 '+sourceDate(y.readAt):'尚未读取云效')}">${esc(label)}<span class="iterationAge"${stale?'':' hidden'}> · 快照已满 24 小时</span></span>`;
+}
+function prepareSprintFilter(tasks) {
+  const select=$('#sprintFilter'), previous=select.value;
+  const concrete=new Map();
+  let hasCloud=false;
+  for(const t of tasks) {
+    const y=t.yunxiao;
+    if(!y) continue;
+    hasCloud=true;
+    if (!y.details?.sprintId || !y.readAt) continue;
+    const {key}=iterationState(y);
+    const old=concrete.get(key);
+    if (!old || (y.details.sprint && (!old.details.sprint || Date.parse(y.readAt)>Date.parse(old.readAt)))) concrete.set(key,y);
+  }
+  const scopeName=y=>`${y.details.sprint || '未取得迭代名称'} · ${y.organizationId}/${y.projectId}/${y.details.sprintId}`;
+  const choices=[...concrete.entries()].sort((a,b)=>scopeName(a[1]).localeCompare(scopeName(b[1]),'zh-CN') || a[0].localeCompare(b[0]));
+  const keep=previous && !['unassigned','unknown'].includes(previous) && !concrete.has(previous);
+  select.replaceChildren(new Option('全部迭代（含本地）',''),new Option('未排迭代（已核实）','unassigned'),
+    new Option('未核实迭代或缺 ID','unknown'),...choices.map(([key,y])=>new Option(scopeName(y),key)));
+  if(keep) select.add(new Option(previous+'（当前无已导入卡）',previous));
+  select.disabled=$('#mode').value==='local';
+  select.value=hasCloud && !select.disabled?previous:'';
+  select.hidden=!hasCloud;
+  return select.value;
+}
+let currentSprintMatches=[];
+function showSprintScope(matches, sprint) {
+  currentSprintMatches=sprint?matches:[];
+  const node=$('#sprintScope');
+  node.hidden=!sprint;
+  if(!sprint) { node.textContent=''; return; }
+  const timestamps=matches.map(t=>Date.parse(t.yunxiao?.readAt)).filter(Number.isFinite).sort((a,b)=>a-b);
+  const from=timestamps[0],to=timestamps.at(-1),stale=matches.filter(t=>t.yunxiao && staleSprint(t.yunxiao)).length;
+  const times=timestamps.length?'；读取于 '+sourceDate(from)+(from===to?'':' 至 '+sourceDate(to)):'；无已读取的快照时间';
+  node.textContent='当前筛选命中 '+matches.length+' 张已导入卡，不代表云效全量'+times+(stale?'；'+stale+' 张快照已满 24 小时':'')+'。';
+}
+function refreshIterationTag(container,y) {
+  const tag=container.querySelector('.iteration');
+  if(!y || !tag) return;
+  const stale=staleSprint(y);
+  tag.classList.toggle('stale',stale);
+  tag.querySelector('.iterationAge').hidden=!stale;
+}
 function card(t) {
   const repos=t.repos||[];
   const person=t.owner || ROLE[t.role] || (t.yunxiao?.details?.assignee ? '云效 · '+t.yunxiao.details.assignee : '待指派');
@@ -566,7 +637,7 @@ function card(t) {
       ${repos.length>1?`<span class="total">+${repos.length-1}</span>`:''}
       ${needs(t)?`<span class="pill fail push" title="需要跟进">${icon('alert')}<span>跟进</span></span>`:''}
     </span>
-    <span class="provenance">${provenance(t)}</span>
+    <span class="provenance">${provenance(t)}${t.yunxiao?iterationTag(t.yunxiao):''}</span>
     ${t.yunxiao?.alerts?.length?`<span class="cloudWarning truncate">需核对 ${t.yunxiao.alerts.length} 项 · ${esc(t.yunxiao.alerts[0])}</span>`:''}
     <span class="row foot">
      <span class="avatar" style="--avatar:${avatar[0]};--av-ink:${avatar[1]}">${esc(Array.from(person)[0])}</span>
@@ -624,6 +695,7 @@ function draw() {
   $('#repo').replaceChildren(new Option('全部仓库',''),...repos.map(n=>new Option(n,n)));
   if (previous && !repos.includes(previous)) $('#repo').add(new Option(previous+'（无匹配）',previous));
   $('#repo').value=previous;
+  const sprint=prepareSprintFilter(tasks);
   $('#start').hidden=live || !data.sample; $('#new').hidden=live || invalidCache;
   $('#import').hidden=live || invalidCache; $('#refresh').hidden=!live;
   const term=$('#q').value.toLowerCase().trim(), repo=$('#repo').value, stage=$('#mobileStage').value;
@@ -631,12 +703,14 @@ function draw() {
     if (focusOnly && !needs(t)) return false;
     if ($('#mode').value && (t.mode || 'local')!==$('#mode').value) return false;
     if (stage && t.stage!==stage) return false;
+    if (sprint && iterationState(t.yunxiao).key!==sprint) return false;
     if (repo && !t.repos?.some(r=>r.name===repo)) return false;
     return !term || [t.id,t.title,t.owner,t.yunxiao?.serialNumber,t.yunxiao?.workItemId,t.yunxiao?.status,...Object.values(t.yunxiao?.details||{}),...(t.yunxiao?.alerts||[]),ROLE[t.role],t.next,t.blocked,...(t.repos||[]).flatMap(r=>[r.name,r.branch,r.target,r.commit])].join(' ').toLowerCase().includes(term);
   });
   const mode=$('#order').value;
   matches.sort((a,b)=> (mode==='id'?0:(mode==='oldest'?1:-1)*(when(a)-when(b))) || a.id.localeCompare(b.id,'zh-CN',{numeric:true}));
-  const filtered=Boolean(term || repo || stage || focusOnly || $('#mode').value);
+  showSprintScope(matches,sprint);
+  const filtered=Boolean(term || repo || stage || sprint || focusOnly || $('#mode').value);
   $('#reset').hidden=!filtered;
   $('#all').setAttribute('aria-pressed',String(!focusOnly));
   $('#attention').setAttribute('aria-pressed',String(focusOnly));
@@ -659,7 +733,7 @@ function draw() {
 }
 function reset() {
   focusOnly=false;
-  for(const s of ['#repo','#q','#mobileStage','#mode']) $(s).value='';
+  for(const s of ['#repo','#q','#mobileStage','#mode','#sprintFilter']) $(s).value='';
   draw();
 }
 
@@ -722,7 +796,7 @@ function downloadHistory(t) {
   toast('已请求导出本任务的 Markdown 日志');
 }
 function cloudDetails(y) {
-  const fields=Object.entries(y.details||{}).map(([key,value])=>
+  const fields=Object.entries(y.details||{}).filter(([key])=>!['sprint','sprintId'].includes(key)).map(([key,value])=>
     `<div><dt>${CLOUD_FIELDS[key]}</dt><dd>${esc(value)}${key.endsWith('Hours')?' 小时':''}</dd></div>`).join('');
   const related=data.tasks.filter(t=>{
     const r=t.yunxiao;
@@ -751,6 +825,7 @@ function detail(t) {
       <b>云效 · ${esc(y.serialNumber || t.id)} · ${esc(y.status || '仅关联，状态未核实')}</b>
       <span class="sub">${y.readAt?'快照读取于 '+esc(new Date(y.readAt).toLocaleString('zh-CN')):'未接入云效数据'}，非云端实时状态</span>
       <span class="mono">组织：${esc(y.organizationId)}<br>项目：${esc(y.projectId)}<br>工作项：${esc(y.workItemId)}</span>
+      <div class="sub">${iterationTag(y)}${y.readAt && y.details?.sprint && y.details?.sprintId?` · ID：${esc(y.details.sprintId)}`:''}</div>
       ${cloudDetails(y)}
       ${data.sample?'示例工单，不连接云效':!y.url?'未提供已核实的直链，可按工作项 ID 查询':`<a target="_blank" rel="noopener noreferrer" href="${esc(y.url)}">打开云效工单 ↗ · devops.aliyun.com</a>`}
     </div>`:'<b>本地管理</b>'}
@@ -1023,7 +1098,7 @@ for(const [key,name] of Object.entries({import:'upload',export:'download',help:'
 $('.search').insertAdjacentHTML('afterbegin',icon('search'));
 $('#mobileStage').insertAdjacentHTML('beforeend',options(STAGE));
 $('#q').oninput=draw;
-for(const s of ['#repo','#order','#mobileStage','#mode']) $(s).onchange=draw;
+for(const s of ['#repo','#order','#mobileStage','#mode','#sprintFilter']) $(s).onchange=draw;
 $('#all').onclick=()=>{ focusOnly=false; draw(); };
 $('#attention').onclick=()=>{ focusOnly=true; draw(); };
 $('#reset').onclick=reset;
@@ -1049,8 +1124,13 @@ setInterval(()=>{
   const byId=new Map(data.tasks.map(t=>[t.id,t]));
   for (const card of document.querySelectorAll('.card')) {
     const task=byId.get(card.dataset.id);
-    if (task) card.querySelector('.time').textContent=relative(task);
+    if (task) {
+      card.querySelector('.time').textContent=relative(task);
+      refreshIterationTag(card,task.yunxiao);
+    }
   }
+  if (modal.open) refreshIterationTag(modal,byId.get(selectedDetail)?.yunxiao);
+  if ($('#sprintFilter').value) showSprintScope(currentSprintMatches,$('#sprintFilter').value);
 },60000);
 if (live) {
   poll(); setInterval(poll,2000);

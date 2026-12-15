@@ -89,6 +89,109 @@ test('cloud fields survive scoped refresh, missing URLs are valid, mismatched li
   assert.equal(read()[1].yunxiao.url,child.url);
 });
 
+test('native sprint projection distinguishes assigned, unverified and confirmed unassigned',t=>{
+  const {child,parent,input,merge,read,board}=setup(t);
+  delete child.details.sprintId;
+  child.sprint={id:' sprint-42 ',name:' 十二月第 2 迭代 '};
+  merge();
+  assert.equal(read()[1].yunxiao.details.sprintId,'sprint-42');
+  assert.equal(read()[1].yunxiao.details.sprint,'十二月第 2 迭代');
+  assert.equal(read()[0].yunxiao.details.sprintId,'sprint');
+  input.items=[child];
+  input.readAt='2026-01-02T00:00:00Z';
+  child.sprint={id:'sprint-43',name:null};
+  merge();
+  assert.equal(read()[1].yunxiao.details.sprintId,'sprint-43');
+  assert.ok(!Object.hasOwn(read()[1].yunxiao.details,'sprint'));
+  input.readAt='2026-01-03T00:00:00Z';
+  delete child.sprint;
+  merge();
+  for(const k of ['sprintId','sprint']) assert.ok(!Object.hasOwn(read()[1].yunxiao.details,k));
+  input.readAt='2026-01-04T00:00:00Z';
+  child.sprint={id:'EMPTY_VALUE',name:null};
+  merge();
+  assert.ok(!Object.hasOwn(read()[1].yunxiao.details,'sprint'));
+  input.readAt='2026-01-05T00:00:00Z';
+  child.sprint=null;
+  merge();
+  assert.equal(read()[1].yunxiao.details.sprint,null);
+  assert.ok(!Object.hasOwn(read()[1].yunxiao.details,'sprintId'));
+  input.readAt='2026-01-06T00:00:00Z';
+  const unchanged=fs.readFileSync(board);
+  child.sprint={id:'good',customFieldValues:[{fieldName:'迭代',name:'不应使用'}]};
+  assert.match(merge(2),/unexpected fields/);
+  child.sprint={id:'bad/id',name:'错误 ID'};
+  assert.match(merge(2),/invalid Yunxiao ID/);
+  child.sprint=null;
+  child.details.sprintId='duplicate';
+  assert.match(merge(2),/不能与已有迭代字段并填/);
+  delete child.sprint;
+  child.details.sprint=null;
+  assert.match(merge(2),/不能同时提供迭代 ID/);
+  assert.deepEqual(fs.readFileSync(board),unchanged);
+});
+
+test('exact sprint scope excludes same-name sprints across projects and preserves keyword search',async t=>{
+  const {board}=setup(t);
+  const task=(id,org,project,details,readAt='2026-01-01T00:00:00Z')=>({
+    id,title:'样例 '+id,stage:'doing',mode:'yunxiao',
+    yunxiao:{organizationId:org,projectId:project,workItemId:id,readAt,status:'处理中',details:{type:'需求',...details}}
+  });
+  const today=new Date(Date.now()-60000).toISOString();
+  const tasks=[
+    task('a','org','alpha',{sprint:'同名迭代',sprintId:'one'}),
+    task('a-fresh','org','alpha',{sprint:'同名迭代',sprintId:'one'},today),
+    task('other','org','alpha',{sprint:'同名迭代',sprintId:'two'}),
+    task('b','org','beta',{sprint:'同名迭代',sprintId:'one'}),
+    task('none','org','alpha',{sprint:null},today),
+    task('partial','org','alpha',{sprint:'同名迭代'},today),
+    task('missing','org','alpha',{},today),
+    {id:'linked',title:'尚未读取',stage:'doing',mode:'yunxiao',yunxiao:{organizationId:'org',projectId:'alpha',workItemId:'linked'}},
+    {id:'local',title:'同名迭代 本地任务',stage:'todo'}
+  ];
+  fs.writeFileSync(board,JSON.stringify({version:1,tasks}));
+  const browser=await chromium.launch({executablePath:process.env.CHROMIUM_EXECUTABLE_PATH});
+  t.after(()=>browser.close());
+  const page=await browser.newPage({viewport:{width:320,height:650},acceptDownloads:true});
+  page.setDefaultTimeout(6000);
+  const errors=[];
+  page.on('pageerror',err=>errors.push(err.message));
+  await page.goto(pathToFileURL(path.join(boardDir,'index.html')).href);
+  await page.setInputFiles('#file',board);
+  await page.click('#confirm');
+  const ids=()=>page.locator('.card').evaluateAll(cards=>cards.map(c=>c.dataset.id).sort());
+  await page.selectOption('#sprintFilter','org/alpha/one');
+  assert.deepEqual(await ids(),['a','a-fresh']);
+  assert.match(await page.innerText('#sprintScope'),/2 张已导入卡.*不代表云效全量.*1 张快照已满 24 小时/);
+  assert.equal(await page.locator('[data-id="a"] .iterationAge').isVisible(),true);
+  assert.equal(await page.locator('[data-id="a-fresh"] .iterationAge').isVisible(),false);
+  await page.click('[data-id="a-fresh"]');
+  assert.match(await page.innerText('dialog'),/迭代：同名迭代.*ID：one/);
+  await page.click('#close');
+  await page.selectOption('#sprintFilter','org/beta/one');
+  assert.deepEqual(await ids(),['b']);
+  await page.selectOption('#sprintFilter','org/alpha/two');
+  assert.deepEqual(await ids(),['other']);
+  await page.selectOption('#mode','local');
+  assert.deepEqual(await ids(),['local']);
+  assert.equal(await page.locator('#sprintFilter').isDisabled(),true);
+  await page.selectOption('#mode','');
+  await page.selectOption('#sprintFilter','unassigned');
+  assert.deepEqual(await ids(),['none']);
+  await page.selectOption('#sprintFilter','unknown');
+  assert.deepEqual(await ids(),['linked','missing','partial']);
+  await page.click('#reset');
+  assert.equal((await ids()).length,tasks.length);
+  await page.fill('#q','同名迭代');
+  assert.deepEqual(await ids(),['a','a-fresh','b','local','other','partial']);
+  const download=page.waitForEvent('download');
+  await page.click('#export');
+  const saved=JSON.parse(fs.readFileSync(await (await download).path()));
+  assert.equal(saved.tasks.find(t=>t.id==='none').yunxiao.details.sprint,null);
+  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),320);
+  assert.deepEqual(errors,[]);
+});
+
 test('linked start is idempotent; CLI review, target changes and delivery recovery use current evidence',t=>{
   const {merge,read,track,board,repo} = setup(t);
   merge();
