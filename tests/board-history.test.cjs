@@ -172,7 +172,7 @@ test('readonly local watch adapts while history is open and can still download M
 const boundRepo={
   name:'rooms',branch:'feat/ROOMS-17',target:'stg',
   commit:'abc1234',ci:'pass',mr:'open',url:'https://example.invalid/pull/1',
-  identity:'1a'.repeat(32)
+  identity:'1a'.repeat(32),workspace:'3c'.repeat(32)
 };
 test('mobile: a tracker archive with no commit still needs an explicit handoff; checks survive export',async t=>{
   const {name,branch,identity}=boundRepo;
@@ -228,26 +228,27 @@ test('manual rework on a single repo preserves its target and opaque binding but
   const task={...sample,stage:'preview',repos:[boundRepo],history:logged};
   await load(p,body(task)); await p.click('#confirm');
   await p.click('.card'); await p.click('#edit');
-  assert.equal(await p.locator('[name=identity]').count(),0);
+  assert.equal(await p.locator('[name=identity],[name=workspace]').count(),0);
   await p.fill('[name=owner]','合成验收者');
   await p.click('[type=submit]');
   let json=JSON.parse((await download(p,'#export')).content);
   assert.equal(json.tasks[0].repos[0].identity,boundRepo.identity);
+  assert.equal(json.tasks[0].repos[0].workspace,boundRepo.workspace);
   await p.click('.card'); await p.click('#edit');
   await p.selectOption('[name=stage]','doing');
   await p.click('[type=submit]');
   await p.click('[data-stage=doing] .card');
   assert.match(await p.locator('#dialog').innerText(),/未知/);
-  assert.doesNotMatch(await p.locator('#dialog').innerText(),new RegExp(boundRepo.identity));
+  assert.doesNotMatch(await p.locator('#dialog').innerText(),new RegExp(boundRepo.identity+'|'+boundRepo.workspace));
   assert.equal(await p.locator('#dialog a').count(),0);
   await p.click('#flowLog summary');
   const result=await download(p,'#exportHistory');
   assert.match(result.content,/依据：旧提交 abc1234/);
-  assert.doesNotMatch(result.content,new RegExp(boundRepo.identity+'|example\\.invalid'));
+  assert.doesNotMatch(result.content,new RegExp(boundRepo.identity+'|'+boundRepo.workspace+'|example\\.invalid'));
   await p.click('#close');
   json=JSON.parse((await download(p,'#export')).content);
   assert.deepEqual(json.tasks[0].repos,[{
-    name:boundRepo.name,branch:boundRepo.branch,target:boundRepo.target,identity:boundRepo.identity
+    name:boundRepo.name,branch:boundRepo.branch,target:boundRepo.target,identity:boundRepo.identity,workspace:boundRepo.workspace
   }]);
   assert.deepEqual(
     {from:json.tasks[0].history.at(-1).from,to:json.tasks[0].history.at(-1).to},
@@ -273,7 +274,9 @@ test('manual multi-repo rework is prevented without losing checks, and changing 
   await p.click('[type=submit]');
   const revised=JSON.parse((await download(p,'#export')).content).tasks[0].repos;
   assert.equal(revised[0].identity,undefined);
+  assert.equal(revised[0].workspace,undefined);
   assert.equal(revised[1].identity,clone.identity);
+  assert.equal(revised[1].workspace,clone.workspace);
   for (const identity of ['A'.repeat(64),'0'.repeat(63),'g'.repeat(64)]) {
     await load(p,body({...sample,repos:[{...boundRepo,identity}]}));
     // File reads are asynchronous: a closed dialog may still have the previous heading.
@@ -284,4 +287,11 @@ test('manual multi-repo rework is prevented without losing checks, and changing 
     await p.click('#close');
   }
   assert.deepEqual(JSON.parse((await download(p,'#export')).content).tasks[0].repos,revised);
+  await p.click('.card'); await p.click('#edit');
+  await p.locator('[name=branch]').nth(1).fill('feat/moved');
+  await p.click('[type=submit]');
+  const changed=JSON.parse((await download(p,'#export')).content).tasks[0].repos[1];
+  assert.equal(changed.branch,'feat/moved');
+  assert.equal(changed.identity,undefined);
+  assert.equal(changed.workspace,undefined);
 });

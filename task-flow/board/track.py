@@ -32,24 +32,49 @@ def board_path(source, write):
     return path
 
 
-def repo_info(repo):
-    # Linked worktrees share the Git common directory. Two unrelated local
-    # repositories do not become the same task merely by sharing a branch name.
+def git_read(repo, *args):
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env.update(GIT_OPTIONAL_LOCKS="0", GIT_TERMINAL_PROMPT="0")
+    return subprocess.run(["git", "-C", str(repo), "-c", "core.fsmonitor=false", *args], env=env,
+                          stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                          errors="surrogateescape", check=True, timeout=5).stdout.rstrip("\n")
+
+
+def repo_identity(repo):
+    # Different worktrees of one repo share this identity; another clone does not.
+    worktree = Path(repo).expanduser().resolve(strict=True)
+    common = (worktree / git_read(worktree, "rev-parse", "--git-common-dir")).resolve(strict=True)
+    info = common.stat()
+    identity_prefix = f"task-flow-local-repo-v1\0{info.st_dev}\0{info.st_ino}\0"
+    return hashlib.sha256(identity_prefix.encode() + os.fsencode(common)).hexdigest()
+
+
+def workspace_identity(repo):
+    worktree = Path(git_read(repo, "rev-parse", "--show-toplevel")).resolve(strict=True)
+    git_dir = Path(git_read(worktree, "rev-parse", "--absolute-git-dir")).resolve(strict=True)
+    stat = git_dir.stat()
+    prefix = f"task-flow-worktree-v1\0{stat.st_dev}\0{stat.st_ino}\0"
+    return hashlib.sha256(prefix.encode() + os.fsencode(git_dir) + b"\0" + os.fsencode(worktree)).hexdigest()
+
+
+def reserved_branch(branch, extra=()):
+    common = {"main", "master", "develop", "development", "stg", "staging", "test", "qa", "prod", "production"}
+    return branch.lower() in common or branch in extra
+
+
+def branch_owner(tasks, branch, identity, task_id, alias):
+    return next((t["id"] for t in tasks if t["id"].lower() != task_id.lower()
+                 for r in t.get("repos", []) if r.get("branch") == branch
+                 and (r.get("identity") == identity or (not r.get("identity") and r["name"].lower() == alias.lower()))), None)
+
+
+def repo_info(repo):
     try:
         worktree = Path(repo).expanduser().resolve(strict=True)
-        git = ["git", "-C", str(worktree)]
-
-        def read(*args):
-            return subprocess.run(git + list(args), env=env, stdin=subprocess.DEVNULL,
-                                  capture_output=True, text=True, check=True, timeout=5).stdout.rstrip("\n")
-
-        branch = text(read("symbolic-ref", "--quiet", "--short", "HEAD"), 160)
-        common = (worktree / read("rev-parse", "--git-common-dir")).resolve(strict=True)
-        info = common.stat()
-        identity_prefix = f"task-flow-local-repo-v1\0{info.st_dev}\0{info.st_ino}\0"
-        identity = hashlib.sha256(identity_prefix.encode() + os.fsencode(common)).hexdigest()
-        return branch, identity
+        ref = git_read(worktree, "symbolic-ref", "--quiet", "HEAD")
+        require(ref.startswith("refs/heads/"), "HEAD 没有指向本机任务分支")
+        branch = text(ref[len("refs/heads/"):], 160)
+        return branch, repo_identity(worktree), workspace_identity(worktree)
     except (subprocess.SubprocessError, OSError) as error:
         raise ValueError("无法核实分支和仓库；请检查工作区（不能是 detached HEAD）") from error
 
@@ -59,7 +84,8 @@ def read_board(path):
         return None, {"version": 1, "tasks": []}
     original = snapshot(path)
     data = json.loads(original.decode("utf-8-sig"))
-    require(not data.get("sample") and len(data["tasks"]) <= 1000, "请选择正式看板，不使用示例数据")
+    require(isinstance(data, dict) and data.get("version") == 1 and not data.get("sample")
+            and isinstance(data.get("tasks"), list) and len(data["tasks"]) <= 1000, "请选择正式看板，不使用示例数据")
     names, linked = set(), set()
     for entry in data["tasks"]:
         fields(entry, "id title mode stage repos next blocked owner role updatedAt yunxiao history")
@@ -80,10 +106,13 @@ def read_board(path):
         require(isinstance(repos, list) and len(repos) <= 20, "仓库信息格式无效")
         aliases = set()
         for repo in repos:
-            fields(repo, "name branch target commit ci mr url identity")
-            if "identity" in repo:
-                require(isinstance(repo["identity"], str) and re.fullmatch(r"[0-9a-f]{64}", repo["identity"]),
-                        "看板的仓库绑定格式无效")
+            fields(repo, "name branch target commit ci mr url identity workspace")
+            for binding in ("identity", "workspace"):
+                if binding in repo:
+                    require(isinstance(repo[binding], str) and re.fullmatch(r"[0-9a-f]{64}", repo[binding]),
+                            "看板的工作区绑定格式无效")
+            if "workspace" in repo:
+                require(repo.get("identity") and repo.get("branch"), "工作区绑定缺少原仓库或任务分支")
             alias = text(repo.get("name"), 100).lower()
             require(alias not in aliases, "同一任务有重复仓库名")
             aliases.add(alias)
@@ -104,7 +133,7 @@ def run(args):
     require(not getattr(args, "add_repo", False) or repo_path, "增加仓库时请指定实际任务工作区")
     require(not getattr(args, "bind_repo", False) or repo_path, "确认仓库绑定时请指定实际任务工作区")
     # A new task never inherits a title or an environment branch from Git.
-    branch, identity = repo_info(repo_path) if repo_path else (None, None)
+    branch, identity, workspace = repo_info(repo_path) if repo_path else (None, None, None)
     trimmed = False
     with exclusive_writer(path):
         before, data = read_board(path)
@@ -131,6 +160,12 @@ def run(args):
             repo = text(repo_name, 100)
             repos = list(task.get("repos", []))
             repo_index = next((i for i, r in enumerate(repos) if r["name"].lower() == repo.lower()), None)
+            if (repo_index is None or not repos[repo_index].get("branch") or args.action == "start"
+                    or args.add_repo or args.bind_repo or getattr(args, "stage", None) == "doing"):
+                require(not reserved_branch(branch, args.environment), "团队共用分支不能登记为任务工作区")
+                require(not branch_owner(tasks, branch, identity, args.id, repo), "这个工作区已被另一张任务占用")
+            if args.action == "start":
+                require(task["stage"] != "archived", "已归档任务不能重开；同一成果后续交付请核对续交付流程")
             if args.action == "update" and args.resume_delivery:
                 require(repo_index is not None and repos[repo_index].get("branch"),
                         "续接前请先核对原仓库与已登记分支，不能在续接时补建仓库或分支")
@@ -138,7 +173,7 @@ def run(args):
                 require(not repos or args.add_repo, "任务已有其他仓库；请核对是否为同一任务，确认后加 --add-repo")
                 require(len(repos) < 20, "每项任务最多 20 个仓库")
                 repo_index = len(repos)
-                repos.append({"name": repo, "branch": branch, "identity": identity})
+                repos.append({"name": repo, "branch": branch, "identity": identity, "workspace": workspace})
                 if previous and len(repos) > 1:
                     trimmed |= log_event(task, "decision", "同一任务增加了一个已核对的仓库")
             else:
@@ -147,8 +182,10 @@ def run(args):
                 bound = found.get("identity")
                 require(bound == identity or args.bind_repo,
                         "工作区不是已登记的仓库，或旧卡还未绑定。核实原仓库后，再用 --bind-repo；勿凭同名或同分支继续")
-                if not found.get("branch") or bound != identity:
-                    repos[repo_index] = {**found, "branch": branch, "identity": identity}
+                require(found.get("workspace") == workspace or args.bind_repo,
+                        "不是已登记的原工作区，或旧卡还未绑定原目录；核对原草稿后，再用 --bind-repo")
+                if not found.get("branch") or bound != identity or found.get("workspace") != workspace:
+                    repos[repo_index] = {**found, "branch": branch, "identity": identity, "workspace": workspace}
             task["repos"] = repos
         if previous is None:
             trimmed |= log_event(task, "start", "核对实际任务分支后登记看板", evidence="读取指定工作区的 Git 分支")
@@ -295,8 +332,9 @@ def main():
             cmd.add_argument("--repo", help="已核实的任务工作区")
             cmd.add_argument("--repo-name", help="看板上的仓库名，不保存本机路径")
             cmd.add_argument("--title", help="新本地任务必填；已登记标题不覆盖")
+            cmd.add_argument("--environment", action="append", default=[], help="项目已确认的共用分支，可重复")
             cmd.add_argument("--add-repo", action="store_true", help="已核实是同一任务，明确加一个新仓库")
-            cmd.add_argument("--bind-repo", action="store_true", help="手工核实原仓后，才给旧卡或迁移卡绑定当前工作区")
+            cmd.add_argument("--bind-repo", action="store_true", help="手工核实原仓和原草稿后，才给旧卡或迁移卡绑定当前工作区")
         if action == "record":
             cmd.add_argument("--kind", choices=MANUAL_KINDS, required=True)
             cmd.add_argument("--summary", required=True, help="仅记已核对的脱敏事实；按补录时间，不伪造发生时间")

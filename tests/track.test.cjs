@@ -37,7 +37,7 @@ test('first use returns not registered then records the real branch exactly once
   assert.match(before.stdout,/未登记/);
   assert.ok(!fs.existsSync(board));
   assert.equal(start().status,0);
-  assert.deepEqual(card().repos.map(({identity,...r})=>r),[{name:'demo-web',branch:'feat/demo-42'}]);
+  assert.deepEqual(card().repos.map(({identity,workspace,...r})=>r),[{name:'demo-web',branch:'feat/demo-42'}]);
   assert.match(card().repos[0].identity,/^[0-9a-f]{64}$/);
   assert.doesNotMatch(fs.readFileSync(board,'utf8'),/flow-track-/);
   assert.equal(card().stage,'doing');
@@ -75,7 +75,7 @@ test('requires intentional stage changes; keeps existing evidence and no inferre
   assert.equal(run('update','--id','demo-42','--stage','archived','--trial-ready','--next','不能归档').status,2);
   assert.equal(run('update','--id','demo-42','--stage','doing','--next','收到用户反馈').status,2);
   assert.equal(run('update',...args,'--stage','doing','--next','收到用户反馈').status,0);
-  assert.deepEqual(card().repos,[{name:'demo-web',branch:'feat/demo-42',target:'stg',identity:row.repos[0].identity}]);
+  assert.deepEqual(card().repos,[{name:'demo-web',branch:'feat/demo-42',target:'stg',identity:row.repos[0].identity,workspace:row.repos[0].workspace}]);
   assert.equal(run('update','--id','demo-42','--stage','archived','--delivery-confirmed','--next','已交付本地可用代码，不上线').status,0);
   assert.equal(card().stage,'archived');
   assert.equal(run('update',...args,'--stage','doing','--next','不重开归档').status,2);
@@ -145,9 +145,9 @@ test('extra repositories need explicit intent; rework clears only the selected e
   const second={...card().repos[1],target:'stg',ci:'pass',mr:'none',commit:'7654321'};
   write({version:1,tasks:[{...card(),stage:'preview',repos:[first,second]}]});
   assert.equal(run('update',...args,'--stage','doing','--next','退回修改第一个仓库').status,0);
-  assert.deepEqual(card().repos,[{name:'demo-web',branch:'feat/demo-42',target:'stg',identity:first.identity},second]);
+  assert.deepEqual(card().repos,[{name:'demo-web',branch:'feat/demo-42',target:'stg',identity:first.identity,workspace:first.workspace},second]);
   assert.equal(run('update','--id','DEMO-42','--repo',repo,'--repo-name','shared-lib','--stage','doing','--next','第二个仓库也需复测').status,0);
-  assert.deepEqual(card().repos[1],{name:'shared-lib',branch:'feat/demo-42',target:'stg',identity:second.identity});
+  assert.deepEqual(card().repos[1],{name:'shared-lib',branch:'feat/demo-42',target:'stg',identity:second.identity,workspace:second.workspace});
 });
 
 test('unknown private nested fields cannot be retained by a write', t => {
@@ -246,7 +246,7 @@ test('refreshing a verified cloud snapshot preserves the local flow history', t 
 });
 
 
-test('repo binding distinguishes separate repos with identical names and branches, but accepts linked worktrees', t => {
+test('repo binding distinguishes the exact original worktree from same-branch copies', t => {
   const {env,home,git,board,run,card,start} = setup(t);
   assert.equal(start().status,0);
   const original=fs.readFileSync(board);
@@ -261,8 +261,12 @@ test('repo binding distinguishes separate repos with identical names and branche
   const onRepo=where => ['--id','demo-42','--repo',where,'--repo-name','demo-web'];
   assert.match(run('update',...onRepo(wrong),'--next','错误工作区不许写').stderr,/不是已登记.*--bind-repo/);
   assert.deepEqual(fs.readFileSync(board),original);
-  assert.equal(run('update',...onRepo(linked),'--next','同仓的关联工作区').status,0);
+  assert.match(run('update',...onRepo(linked),'--next','同仓也不能猜').stderr,/不是已登记的原工作区.*--bind-repo/);
+  assert.deepEqual(fs.readFileSync(board),original);
+  assert.equal(run('update',...onRepo(linked),'--bind-repo','--next','已人工核实并迁移').status,0);
   assert.equal(card().repos[0].identity,identity);
+  assert.match(card().repos[0].workspace,/^[0-9a-f]{64}$/);
+  assert.notEqual(card().repos[0].workspace,JSON.parse(original).tasks[0].repos[0].workspace);
 });
 
 test('legacy repo entries remain readable; migrate only after manual binding', t => {
@@ -283,7 +287,7 @@ test('an archive without an original repo or branch cannot be rebound by resumin
   const {args,start,run,card,write,board} = setup(t);
   assert.equal(start().status,0);
   const archived={...card(),stage:'archived'};
-  const {branch,...unscoped}=archived.repos[0];
+  const {branch,workspace,...unscoped}=archived.repos[0];
   for (const repos of [undefined, [], [unscoped]]) {
     write({version:1,tasks:[{...archived,repos}]});
     const original=fs.readFileSync(board);
@@ -311,7 +315,7 @@ test('an explicit new delivery round may resume an archived local task without c
   const updated=run('update',...args,'--stage','doing','--resume-delivery','--next','已另获授权，先核对测试交付');
   assert.equal(updated.status,0,updated.stderr);
   assert.equal(card().stage,'doing');
-  assert.deepEqual(card().repos,[{name:'demo-web',branch:'feat/demo-42',identity:row.repos[0].identity},row.repos[1]]);
+  assert.deepEqual(card().repos,[{name:'demo-web',branch:'feat/demo-42',identity:row.repos[0].identity,workspace:row.repos[0].workspace},row.repos[1]]);
   assert.deepEqual(card().history.slice(0,oldHistory.length),oldHistory);
   assert.deepEqual(card().history.slice(oldHistory.length).map(e=>e.kind),['note','stage']);
   assert.equal(card().history.at(-2).evidence,'旧提交 a1b2c3d');

@@ -1,6 +1,6 @@
 # 交付看板
 
-1.9.0 增加迭代列表精确筛选、快照时效和迭代三态展示。旧版 JSON 仍可读取，已有详情的快照应完整刷新。
+1.10.0 加入[开工核对](../references/starting.md)，旧版 JSON 仍可读取。1.9.0 的迭代筛选和快照时效保持不变，已有详情的快照应完整刷新。
 
 **日常使用只需 [index.html](index.html)。** 下载后用浏览器打开，首次展示虚构示例。点「新建任务」，选本地或云效；保存时示例自动退出。打开任务可编辑，桌面也能拖到其他阶段。手机上按阶段纵向浏览，不必拖动。所有操作只记录进度，不执行 Git、创建 MR 或发布。
 
@@ -21,7 +21,7 @@
 > 用 Task Flow 继续「商品有货筛选」，写进我上次选的看板。现在还没到我验收，先记下一步。
 
 - 先找你指定的仓外 JSON。如之前只在浏览器里编辑，先导出并选定那个文件；没有看板且允许新建时，默认用 `~/.task-flow/board.json`。不知道该用哪个，就说「未登记」或请你选，不另开一张同名卡。电脑换了要带原 JSON。
-- 已核实任务与分支后，AI 用下方命令登记，并读回结果。同编号、同仓库和同分支不会重复建卡。老卡或换电脑时，核实原仓库后用 `--bind-repo` 重新登记；同名同分支不能当成同一个仓。确实是同一任务要加入另一个仓库，登记时明确加 `--add-repo`。阻塞、阶段变化和交接时更新下一步；正常讨论不写。
+- 已核实任务与分支后，AI 用下方命令登记，并读回结果。同编号、同仓库和同分支不会重复建卡。老卡、移动工作区或换电脑时，先核实原仓库和原草稿，再用 `--bind-repo` 重新登记；同名同分支不能当成同一个仓。确实是同一任务要加入另一个仓库，登记时明确加 `--add-repo`。阻塞、阶段变化和交接时更新下一步；正常讨论不写。
 - 写的是本机文件，不是一直运行的聊天监听。浏览器双击版的缓存不会跟着变；用下节的「本机监看」自动读同一个文件，或重新导入。没有看板文件时，示例不是实际进度。
 
 给 AI 或研发（Python 3.9+）。现有看板每条加 `--board <仓外 JSON>`，也可通过 `TASK_FLOW_BOARD` 指向同一文件。以下任务和路径是例子。
@@ -130,7 +130,7 @@ python3 -B /path/to/task-flow/board/yunxiao.py board.json read.json --write
 - `id`：全板唯一的本地交付名，不区分大小写。`stage`：`todo / doing / preview / review / archived`。选填 `owner`、`role`（`product / dev / qa / reviewer`）、`next`、`blocked`、`updatedAt`（UTC，如 `2026-03-01T10:00:00Z`）。
 - `mode`：`local`（缺省）或 `yunxiao`。本地不带云效字段。后者需要 `yunxiao` 对象，含 `organizationId / projectId / workItemId`；`url` 和 `serialNumber` 选填，有快照时同时写 `status / readAt`。
 - 云效快照可带 `details`，包含 `type` 和选填的 `assignee`（负责人代号）、`parentId`、`sprintId`、`sprint`、`priority`、`system`、`source`、`smokeRejected`、`actualStart`、`actualTest`、`severity`。工时用非负数字，单位为小时，依次为组长、个人、第三方、标准预计、预计明细合计、实际投入，对应 `leaderHours / personalHours / thirdPartyHours / estimatedHours / effortHours / actualHours`。缺项省略，不能用零替代未核实。已有详情的卡应用完整字段重新读取。随详情附 `alerts` 字符串数组表示待核对项。保留本地跟进人，详情可跳转同项目父子卡。已保存新字段的看板请使用本版或更新版本读取，旧版会拒绝这些字段。
-- `repos` 选填，每项必填 `name`；另可填 `branch / target / commit / url`（纯 HTTPS MR 链接，去掉凭据、查询和片段）、`ci`（`unknown / idle / queued / running / fail / pass`）、`mr`（`unknown / none / draft / open / merged / closed`）。检查必须对应当前提交，换版本重新核实。未知不是通过。工具登记的仓库另有可选 `identity` 摘要；它不保存绝对路径、凭据或远程地址。
+- `repos` 选填，每项必填 `name`；另可填 `branch / target / commit / url`（纯 HTTPS MR 链接，去掉凭据、查询和片段）、`ci`（`unknown / idle / queued / running / fail / pass`）、`mr`（`unknown / none / draft / open / merged / closed`）。检查必须对应当前提交，换版本重新核实。未知不是通过。工具登记的仓库另有可选 `identity` 和 `workspace` 摘要，用来辨认本机原仓库和工作区，不保存绝对路径、凭据或远程地址。旧卡可以打开，续改前按原目录重新核实绑定；含新摘要的备份请用 1.10.0 或更新版。
 
 ## 开发验收
 

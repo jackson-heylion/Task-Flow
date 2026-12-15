@@ -216,7 +216,7 @@ test('linked start is idempotent; CLI review, target changes and delivery recove
   track('update',receipt);
   assert.equal(read()[1].stage,'archived');
   track('update',['--stage','doing','--resume-delivery','--next','新授权续交付']);
-  assert.deepEqual(Object.keys(read()[1].repos[0]).sort(),['branch','identity','name']);
+  assert.deepEqual(Object.keys(read()[1].repos[0]).sort(),['branch','identity','name','workspace']);
   assert.match(track('status'),/开发任务/);
 });
 

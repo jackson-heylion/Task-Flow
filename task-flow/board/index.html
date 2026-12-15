@@ -376,13 +376,16 @@ function validate(data) {
     require(Array.isArray(t.repos) && t.repos.length <= 20,tag+'repos 需为数组，最多 20 个仓库');
     const names = new Set();
     for(const r of t.repos) {
-      fields(r,['name','branch','target','commit','ci','mr','url','identity'],tag+'仓库');
+      fields(r,['name','branch','target','commit','ci','mr','url','identity','workspace'],tag+'仓库');
       string(r.name,100,tag+'仓库名',true);
       const key = r.name.trim().toLowerCase();
       require(!names.has(key) && r.name===r.name.trim(), tag+'仓库名重复或首尾有空白'); names.add(key);
       string(r.branch,160,tag+'源分支'); string(r.target,160,tag+'目标分支');
-      if (r.identity!==undefined) require(typeof r.identity==='string' &&
-        /^[a-f0-9]{64}$/.test(r.identity),tag+'工作区绑定格式不合法');
+      for (const key of ['identity','workspace']) {
+        if (r[key]!==undefined) require(typeof r[key]==='string' &&
+          /^[a-f0-9]{64}$/.test(r[key]),tag+'工作区绑定格式不合法');
+      }
+      if (r.workspace!==undefined) require(r.identity && r.branch,tag+'工作区绑定缺少原仓库或任务分支');
       if (r.commit!==undefined) require(typeof r.commit === 'string' && /^[a-f0-9]{7,64}$/i.test(r.commit),tag+'提交号需为 7–64 位十六进制');
       if (r.ci!==undefined) require(typeof r.ci==='string' && has(CI,r.ci),tag+'CI 状态不合法');
       if (r.mr!==undefined) require(typeof r.mr==='string' && has(MR,r.mr),tag+'MR 状态不合法');
@@ -859,7 +862,7 @@ const repoBindings=new WeakMap();
 function repoEditor(r={}) {
   const box=document.createElement('div');
   box.className='box';
-  if (r.identity) repoBindings.set(box,{name:r.name,identity:r.identity});
+  if (r.identity) repoBindings.set(box,{name:r.name,branch:r.branch,identity:r.identity,workspace:r.workspace});
   box.innerHTML=`
     <div class="row"><b>仓库记录</b><button type="button" class="bare push">移除</button></div>
     ${input('name','仓库名 *',r.name,100,'如 storefront',true)}
@@ -1017,7 +1020,10 @@ function edit(old=null,stage='todo') {
     entry.repos=[...$('#repoFields').children].map(box=>{
       const repo=read(box,['name','branch','target','ci','mr','url','commit']);
       const binding=repoBindings.get(box);
-      if (binding && binding.name===repo.name) repo.identity=binding.identity;
+      if (binding && binding.name===repo.name && binding.branch===repo.branch) {
+        repo.identity=binding.identity;
+        if (binding.workspace) repo.workspace=binding.workspace;
+      }
       return repo;
     });
     try {
