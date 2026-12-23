@@ -1,6 +1,6 @@
 # 交付看板
 
-1.10.0 加入[开工核对](../references/starting.md)，旧版 JSON 仍可读取。1.9.0 的迭代筛选和快照时效保持不变，已有详情的快照应完整刷新。
+按[开工核对](../references/starting.md)找回原工作区。旧版 JSON 仍可读取，已有详情的快照应完整刷新。
 
 **日常使用只需 [index.html](index.html)。** 下载后用浏览器打开，首次展示虚构示例。点「新建任务」，选本地或云效；保存时示例自动退出。打开任务可编辑，桌面也能拖到其他阶段。手机上按阶段纵向浏览，不必拖动。所有操作只记录进度，不执行 Git、创建 MR 或发布。
 
@@ -33,7 +33,9 @@ python3 -B /path/to/task-flow/board/track.py update --id SHOP-42 --next '继续�
 python3 -B /path/to/task-flow/board/track.py update --id SHOP-42 --stage preview --trial-ready --repo /path/to/worktree --repo-name shop-web --next '产品在测试页打开有货筛选，应隐藏缺货商品并保留当前分类'
 ```
 
-`--trial-ready` 只用于确有试用入口或可执行步骤、正等验收时，不表示已验收。只在开发机器测过、别人还不能试，就只记下一步。收到反馈并退回开发时，用 `--stage doing` 指定实际修改仓库，先在交接里留存旧版本，再清掉该仓旧提交号、检查和审核结果；不改目标或其他仓库。约定的交付确已完成，另用 `--stage archived --delivery-confirmed`，并写清完成范围，不把本地交付说成已上线。加 `--blocked '阻塞原因'` 记不能继续的原因，`--blocked ''` 清除。
+原卡用 `record --kind decision` 记范围和验收方法，用 [`record --kind check`](#流程日志和复盘) 记结果。点名入口没测完就留在开发中，`--next` 写待补项。受阻用 `--blocked '原因'`，解决后用 `--blocked ''` 清除。能试且正等验收才用 `--trial-ready`。
+
+收到反馈退回开发时，用 `--stage doing` 指定实际修改仓库，先在交接里留存旧版本，再清掉该仓旧提交号、检查和审核结果，不改目标或其他仓库。约定交付确已完成才用 `--stage archived --delivery-confirmed`，写清完成范围。
 
 云效卡先导入，执行 `start` 时补上 `--yunxiao 组织ID/项目ID/工作项ID`。待开始的卡会进入开发中，重复执行不改变后续阶段。进入待验收或归档前要有验收方法或交付回执，先解决阻塞和 CI 失败。网页归档需确认。
 
